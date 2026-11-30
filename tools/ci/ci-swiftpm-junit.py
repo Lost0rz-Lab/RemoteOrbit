@@ -29,7 +29,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="swift-report-", dir=report.parent) as tmp:
         native = Path(tmp) / "native.xml"
         cmd = ["swift", "test", "--package-path", "remote-orbit", "--scratch-path", str(scratch),
-               "--parallel", "--num-workers", "1", "--xunit-output=" + str(native), "--filter", pattern]
+               "--disable-swift-testing", "--parallel", "--num-workers", "1", "--xunit-output=" + str(native), "--filter", pattern]
         rc = subprocess.run(cmd, check=False).returncode
         if not native.is_file() or native.stat().st_size > 2_000_000:
             raise ValueError("missing or oversized native xUnit report")
@@ -60,7 +60,7 @@ def main():
                 if outcomes:
                     ET.SubElement(row, outcome)
         if not seen or observed != names:
-            raise ValueError("empty or incomplete native class selection")
+            raise ValueError(f"empty or incomplete native class selection: root={tree.tag}, suites={len(suites)}, cases={len(seen)}, observed={sorted(observed)}, expected={sorted(names)}")
         out.attrib.update({k: str(v) for k, v in counts.items()})
         with report.open("xb") as f:
             f.write(ET.tostring(out, encoding="utf-8"))
