@@ -490,7 +490,6 @@
       "scope": "affected",
       "paths": [
         ".github/ci-capabilities-v2.json",
-        ".github/ci-capabilities.json",
         ".github/workflows/**",
         ".gitignore",
         "AGENTS.md",
