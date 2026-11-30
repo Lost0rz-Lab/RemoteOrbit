@@ -1,0 +1,669 @@
+{
+  "contract": "EG_CI_CAPABILITIES_V2",
+  "mode": "lightweight",
+  "adapter": "swift-package",
+  "adapter_options": {
+    "root": "remote-orbit"
+  },
+  "documentation_paths": [
+    "README.md",
+    "SETUP_NOTES.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE",
+    "docs/**",
+    "remote-orbit-audio-driver/README.md",
+    "installer/DMG-README.txt",
+    "RELEASE_NOTES_v0.2.5.md",
+    "RELEASE_NOTES_v0.2.7.md",
+    "RELEASE_NOTES_v0.2.8.md",
+    "RELEASE_NOTES_v0.2.10.md",
+    "RELEASE_NOTES_v0.2.11.md",
+    "RELEASE_NOTES_v0.2.12.md",
+    "RELEASE_NOTES_v0.2.13.md",
+    "RELEASE_NOTES_v0.2.14.md",
+    "RELEASE_NOTES_v0.2.15.md"
+  ],
+  "classification": {
+    "GOVERNANCE_CONTRACT": [
+      ".gitignore",
+      "AGENTS.md",
+      "docs/diagnostics/ADR-0001-single-diagnostic-authority.md",
+      "docs/diagnostics/ADR-0002-read-only-diagnostic-cli.md",
+      "docs/diagnostics/ADR-0003-long-term-observability.md"
+    ],
+    "BUILD_CONFIG": [
+      "LaunchRemoteOrbit.command",
+      "installer/pkg-scripts/postinstall",
+      "installer/pkg-scripts/preinstall",
+      "remote-orbit/Brand/RemoteOrbitMark.svg",
+      "remote-orbit/Packaging/Info.plist",
+      "remote-orbit/Packaging/Karabiner-DriverKit-VirtualHIDDevice-8.6.0.pkg"
+    ],
+    "DEPENDENCY": [
+      "remote-orbit/Sources/RemoteOrbitHIDBridge/vendor/**"
+    ]
+  },
+  "tests": [
+    {
+      "id": "protocol-focused",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/SelfTests/**",
+        "remote-orbit/Sources/RemoteOrbit/ATVV/**",
+        "remote-orbit/Sources/RemoteOrbit/BLEBridge.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/ATVVKeepAliveTelemetryTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/BLEBridgeTests.swift",
+        "remote-orbit/run-self-tests.sh"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "ATVVKeepAliveTelemetryTests",
+        "BLEBridgeTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "audio-focused",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/Audio*.swift",
+        "remote-orbit/Sources/RemoteOrbit/BLEBridge.swift",
+        "remote-orbit/Sources/RemoteOrbit/WavRecorder.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/AudioDataPlaneMeasurementBoundaryTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/AudioDeviceManagerTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/AudioPipePlayoutReserveTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/AudioPipeRealtimeTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/AudioPipeTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "AudioDataPlaneMeasurementBoundaryTests",
+        "AudioDeviceManagerTests",
+        "AudioPipePlayoutReserveTests",
+        "AudioPipeRealtimeTests",
+        "AudioPipeTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "hid-focused",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/*Command*.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/AppTemplatePresets.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/Button*.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/EventSuppressor.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/HIDMonitor.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/KeyInjector.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/MappingStore.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceTriggerKey.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/ButtonActionTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/ButtonGestureRecognizerTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/EventSuppressorTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/HIDButtonDownPolicyTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/HIDMonitorDiagnosticsTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/MappingStoreRoutingTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/RemoteVoiceKeyMappingTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceKeyFilterTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "ButtonActionTests",
+        "ButtonGestureRecognizerTests",
+        "EventSuppressorTests",
+        "HIDMonitorDiagnosticsTests",
+        "MappingStoreRoutingTests",
+        "RemoteVoiceKeyMappingTests",
+        "VoiceKeyFilterTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "hid-native-hid-shared",
+      "tier": "V3",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/*Command*.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/AppTemplatePresets.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/Button*.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/EventSuppressor.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/HIDMonitor.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/KeyInjector.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/MappingStore.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcutHID*.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceTriggerKey.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Sources/RemoteOrbitHIDBridge/**",
+        "remote-orbit/Sources/RemoteOrbitHIDHelper/**",
+        "remote-orbit/Sources/RemoteOrbitHIDHelperDaemon/**",
+        "remote-orbit/Tests/RemoteOrbitTests/ButtonActionTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/ButtonGestureRecognizerTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/EventSuppressorTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/HIDButtonDownPolicyTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/HIDMonitorDiagnosticsTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/MappingStoreRoutingTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/RemoteVoiceKeyMappingTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceKeyFilterTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutHIDTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "HIDButtonDownPolicyTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "voice-focused",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/AudioPipeActivationTransition.swift",
+        "remote-orbit/Sources/RemoteOrbit/AudioPipePlayoutReserve.swift",
+        "remote-orbit/Sources/RemoteOrbit/BLEBridge.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/HIDMonitor.swift",
+        "remote-orbit/Sources/RemoteOrbit/P1A4MonotonicClock.swift",
+        "remote-orbit/Sources/RemoteOrbit/PostReleaseCaptureGrace.swift",
+        "remote-orbit/Sources/RemoteOrbit/RemoteActionHUD.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceFocusTransactionTracker.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceInputProfile.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceOptionTrigger.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceReceiverReadiness.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcutBinding.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcutEmitter.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcutHID*.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/LegacyVoiceProductSurfaceContractTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/LocalMicrophoneCaptureRetirementContractTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/PostReleaseCaptureGraceTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/PrimaryVoiceRuntimeTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/RemoteVoiceInputLeaseTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceBoundaryOrderingTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceFocusTransactionTrackerTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoicePipelineSimplificationTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoicePressCoordinatorTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceReceiverReadinessTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "LegacyVoiceProductSurfaceContractTests",
+        "LocalMicrophoneCaptureRetirementContractTests",
+        "PostReleaseCaptureGraceTests",
+        "PrimaryVoiceRuntimeTests",
+        "RemoteVoiceInputLeaseTests",
+        "VoiceBoundaryOrderingTests",
+        "VoiceFocusTransactionTrackerTests",
+        "VoicePipelineSimplificationTests",
+        "VoicePressCoordinatorTests",
+        "VoiceReceiverReadinessTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "shortcuts-focused",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/KeyInjector.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/SettingsView.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/ShortcutCaptureMonitor.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceOptionTrigger.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcut*.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceTriggerKey.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/ShortcutCaptureMonitorTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceOptionTriggerTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutBindingTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutEmitterTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutSettingsContractTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceTriggerKeyTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "ShortcutCaptureMonitorTests",
+        "VoiceOptionTriggerTests",
+        "VoiceShortcutBindingTests",
+        "VoiceShortcutSettingsContractTests",
+        "VoiceTriggerKeyTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "shortcuts-native-hid-shared",
+      "tier": "V3",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/KeyInjector.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/SettingsView.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/ShortcutCaptureMonitor.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceOptionTrigger.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcut*.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcutHID*.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceTriggerKey.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Sources/RemoteOrbitHIDBridge/**",
+        "remote-orbit/Sources/RemoteOrbitHIDHelper/**",
+        "remote-orbit/Sources/RemoteOrbitHIDHelperDaemon/**",
+        "remote-orbit/Tests/RemoteOrbitTests/ShortcutCaptureMonitorTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceOptionTriggerTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutBindingTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutEmitterTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutHIDTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutSettingsContractTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceTriggerKeyTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "VoiceShortcutEmitterTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "settings-focused",
+      "tier": "V1",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/AppStorage.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/AppTemplatePresets.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/KeymapOverlay.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/MappingStore.swift",
+        "remote-orbit/Sources/RemoteOrbit/KeyMapping/Settings*.swift",
+        "remote-orbit/Sources/RemoteOrbit/LaunchAtLogin.swift",
+        "remote-orbit/Sources/RemoteOrbit/ProductBranding.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/KeymapOverlayTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/LegacyVoicePersistedPreferenceAuthorityContractTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/SettingsMappingNavigationTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "KeymapOverlayTests",
+        "LegacyVoicePersistedPreferenceAuthorityContractTests",
+        "SettingsMappingNavigationTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "diagnostics-focused",
+      "tier": "V1",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/AudioDataPlaneDiagnostics.swift",
+        "remote-orbit/Sources/RemoteOrbit/Diagnostic*.swift",
+        "remote-orbit/Sources/RemoteOrbit/Diagnostics/**",
+        "remote-orbit/Sources/RemoteOrbit/Log.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceDiagnosticLogger.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceFocusTransactionTracker.swift",
+        "remote-orbit/Sources/RemoteOrbit/WavRecorder.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/AudioDataPlaneDiagnosticsTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/DiagnosticAuthorityTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/DiagnosticCLITests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/DiagnosticExportTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/DiagnosticHardeningTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/DiagnosticsRuntimeGateTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/FrontmostApplicationDiagnosticsTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/LongTermObservabilityDocumentationTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/LongTermObservabilityTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceBoundaryDiagnosticsTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceDiagnosticLoggerTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceInputSourceDiagnosticsTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/WavRecorderDiagnosticsTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "AudioDataPlaneDiagnosticsTests",
+        "DiagnosticAuthorityTests",
+        "DiagnosticCLITests",
+        "DiagnosticExportTests",
+        "DiagnosticHardeningTests",
+        "DiagnosticsRuntimeGateTests",
+        "FrontmostApplicationDiagnosticsTests",
+        "LongTermObservabilityDocumentationTests",
+        "LongTermObservabilityTests",
+        "VoiceBoundaryDiagnosticsTests",
+        "VoiceDiagnosticLoggerTests",
+        "VoiceInputSourceDiagnosticsTests",
+        "WavRecorderDiagnosticsTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "native-hid-focused",
+      "tier": "V3",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Package.swift",
+        "remote-orbit/Sources/RemoteOrbit/VoiceShortcutHID*.swift",
+        "remote-orbit/Sources/RemoteOrbit/main.swift",
+        "remote-orbit/Sources/RemoteOrbitHIDBridge/**",
+        "remote-orbit/Sources/RemoteOrbitHIDHelper/**",
+        "remote-orbit/Sources/RemoteOrbitHIDHelperDaemon/**",
+        "remote-orbit/Tests/RemoteOrbitTests/VoiceShortcutHIDTests.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "tools/ci/ci-swiftpm-junit.py",
+        "RemoteOrbitHIDHelperSessionTests",
+        "VoicePressCoordinatorVirtualHIDTests",
+        "VoiceShortcutHIDSecurityTests",
+        "VoiceShortcutHIDTests"
+      ],
+      "timeout_minutes": 40
+    },
+    {
+      "id": "ci-contracts",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        ".github/ci-capabilities-v2.json",
+        ".github/ci-capabilities.json",
+        ".github/workflows/**",
+        ".gitignore",
+        "AGENTS.md",
+        "docs/diagnostics/ADR-0001-single-diagnostic-authority.md",
+        "docs/diagnostics/ADR-0002-read-only-diagnostic-cli.md",
+        "docs/diagnostics/ADR-0003-long-term-observability.md",
+        "tools/ci/**"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-B",
+        "tools/ci/ci-unittest-junit.py",
+        "--pattern",
+        "test_ci_contract.py",
+        "--pattern",
+        "test_v2_bootstrap_contract.py"
+      ],
+      "timeout_minutes": 10
+    },
+    {
+      "id": "package-contracts",
+      "tier": "V1",
+      "scope": "affected",
+      "paths": [
+        "LaunchRemoteOrbit.command",
+        "installer/DMG-README.txt",
+        "installer/pkg-scripts/**",
+        "package-dmg.sh",
+        "remote-orbit-audio-driver/*.sh",
+        "remote-orbit/Brand/**",
+        "remote-orbit/Packaging/**",
+        "remote-orbit/Sources/RemoteOrbit/InstallationSupport.swift",
+        "remote-orbit/install-app.sh",
+        "remote-orbit/package-app.sh",
+        "remote-orbit/run-audio-p0-diagnostic.sh",
+        "remote-orbit/verify-audio-p0-diagnostic-build.sh",
+        "tools/ci/tests/test_package_contract.py"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "python3",
+        "-B",
+        "tools/ci/ci-unittest-junit.py",
+        "--pattern",
+        "test_package_contract.py"
+      ],
+      "timeout_minutes": 15
+    },
+    {
+      "id": "protocol-selftest",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/SelfTests/**",
+        "remote-orbit/Sources/RemoteOrbit/ATVV/**",
+        "remote-orbit/Sources/RemoteOrbit/BLEBridge.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/ATVVKeepAliveTelemetryTests.swift",
+        "remote-orbit/Tests/RemoteOrbitTests/BLEBridgeTests.swift",
+        "remote-orbit/run-self-tests.sh"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "bash",
+        "-c",
+        "set -euo pipefail; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; git clone --quiet --local --no-hardlinks --no-checkout . \"$d/project\"; git -C \"$d/project\" checkout --quiet --detach \"$(git rev-parse HEAD)\"; cd \"$d/project\"; ./remote-orbit/run-self-tests.sh"
+      ],
+      "timeout_minutes": 20,
+      "evidence_kind": "command"
+    },
+    {
+      "id": "swift-build",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Sources/RemoteOrbit/AppStorage.swift",
+        "remote-orbit/Sources/RemoteOrbit/InstallationSupport.swift",
+        "remote-orbit/Sources/RemoteOrbit/LaunchAtLogin.swift",
+        "remote-orbit/Sources/RemoteOrbit/P1A4MonotonicClock.swift",
+        "remote-orbit/Sources/RemoteOrbit/ProductBranding.swift"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "bash",
+        "-c",
+        "set -euo pipefail; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; swift build --package-path remote-orbit --scratch-path \"$d\" --build-tests"
+      ],
+      "timeout_minutes": 40,
+      "evidence_kind": "command"
+    },
+    {
+      "id": "driver-build",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit-audio-driver/build-driver.sh"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "bash",
+        "-c",
+        "set -euo pipefail; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; git clone --quiet --local --no-hardlinks --no-checkout . \"$d/project\"; git -C \"$d/project\" checkout --quiet --detach \"$(git rev-parse HEAD)\"; cd \"$d/project\"; ./remote-orbit-audio-driver/build-driver.sh"
+      ],
+      "timeout_minutes": 45,
+      "evidence_kind": "command"
+    },
+    {
+      "id": "package-smoke",
+      "tier": "V2",
+      "scope": "affected",
+      "paths": [
+        "remote-orbit/Brand/**",
+        "remote-orbit/Package.swift",
+        "remote-orbit/Packaging/**",
+        "remote-orbit/Sources/RemoteOrbitHIDHelperDaemon/**",
+        "remote-orbit/package-app.sh"
+      ],
+      "runner": [
+        "macos-26"
+      ],
+      "fork_safe": false,
+      "stages": [
+        "milestone",
+        "ready",
+        "release"
+      ],
+      "command": [
+        "bash",
+        "-c",
+        "set -euo pipefail; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; git clone --quiet --local --no-hardlinks --no-checkout . \"$d/project\"; git -C \"$d/project\" checkout --quiet --detach \"$(git rev-parse HEAD)\"; cd \"$d/project\"; ./remote-orbit/package-app.sh; app=remote-orbit/dist/RemoteOrbit.app; test -x \"$app/Contents/MacOS/RemoteOrbit\"; test -f \"$app/Contents/Info.plist\"; test -f \"$app/Contents/Resources/RemoteOrbit.icns\"; archs=\"$(lipo -archs \"$app/Contents/MacOS/RemoteOrbit\")\"; [[ \"$archs\" == \"arm64 x86_64\" || \"$archs\" == \"x86_64 arm64\" ]]"
+      ],
+      "timeout_minutes": 45,
+      "evidence_kind": "command"
+    }
+  ]
+}
