@@ -32,7 +32,7 @@ concurrency:
 jobs:
   governed:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
-    uses: Lost0rz/Engineering-Governance/.github/workflows/ci-router-reusable.yml@v0.10.1
+    uses: Lost0rz-Lab/Engineering-Governance/.github/workflows/ci-router-reusable.yml@v0.10.1
     with:
       capabilities_path: .github/ci-capabilities.json
       stage: ${{ github.event_name == 'workflow_dispatch' && inputs.stage || 'auto' }}
@@ -62,7 +62,7 @@ jobs:
       - name: Checkout released Governance router
         uses: actions/checkout@v4
         with:
-          repository: Lost0rz/Engineering-Governance
+          repository: Lost0rz-Lab/Engineering-Governance
           ref: v0.10.1
           persist-credentials: false
           path: governance
