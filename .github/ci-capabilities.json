@@ -28,7 +28,7 @@
       "id": "ci-contracts",
       "tier": "V1",
       "paths": [
-        ".github/ci-capabilities.json",
+        ".github/ci-capabilities*.json",
         ".github/workflows/**",
         "tools/ci/**",
         ".gitignore"

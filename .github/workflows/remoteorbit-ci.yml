@@ -32,7 +32,7 @@ concurrency:
 jobs:
   governed:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
-    uses: Lost0rz/Engineering-Governance/.github/workflows/ci-router-reusable.yml@v0.10.1
+    uses: Lost0rz-Lab/Engineering-Governance/.github/workflows/ci-router-reusable.yml@f873ffb0e6482a2cde794c8adc8e996d1f1d6d30
     with:
       capabilities_path: .github/ci-capabilities.json
       stage: ${{ github.event_name == 'workflow_dispatch' && inputs.stage || 'auto' }}
@@ -62,8 +62,8 @@ jobs:
       - name: Checkout released Governance router
         uses: actions/checkout@v4
         with:
-          repository: Lost0rz/Engineering-Governance
-          ref: v0.10.1
+          repository: Lost0rz-Lab/Engineering-Governance
+          ref: f873ffb0e6482a2cde794c8adc8e996d1f1d6d30
           persist-credentials: false
           path: governance
 
@@ -86,7 +86,7 @@ jobs:
             echo "::error::Non-fast-forward main push; verify the changed scope manually."
             exit 2
           fi
-          python3 governance/skills/project-governance/scripts/ci-router.py plan \
+          python3 governance/skills/ci-governance/scripts/ci-router.py plan \
             --repo-root project \
             --base "$BEFORE_SHA" --head "$HEAD_SHA" \
             --config-ref "$HEAD_SHA" --config-source base \

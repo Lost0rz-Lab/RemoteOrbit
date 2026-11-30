@@ -47,7 +47,7 @@ def selected(path):
 
 class RemoteOrbitCIRoutingContractTests(unittest.TestCase):
     def test_catalog_rejects_overbroad_root_documentation_wildcards(self):
-        # Mirror the v0.10.1 Governance contract: root patterns must be explicit,
+        # Mirror the Governance contract: root patterns must be explicit,
         # whereas scoped docs/** is permitted. Do not duplicate routing policy.
         for pattern in CAPABILITIES["documentation_paths"]:
             with self.subTest(pattern=pattern):
@@ -201,7 +201,10 @@ class RemoteOrbitCIRoutingContractTests(unittest.TestCase):
         self.assertFalse(driver.get("fork_safe", False))
 
     def test_workflow_trust_and_milestone_main_push(self):
-        self.assertIn("ci-router-reusable.yml@v0.10.1", WORKFLOW)
+        self.assertIn("Lost0rz-Lab/Engineering-Governance/.github/workflows/ci-router-reusable.yml@f873ffb0e6482a2cde794c8adc8e996d1f1d6d30", WORKFLOW)
+        self.assertIn("repository: Lost0rz-Lab/Engineering-Governance", WORKFLOW)
+        self.assertIn("ref: f873ffb0e6482a2cde794c8adc8e996d1f1d6d30", WORKFLOW)
+        self.assertIn("governance/skills/ci-governance/scripts/ci-router.py", WORKFLOW)
         self.assertNotIn("@v0.10.0", WORKFLOW)
         self.assertIn("  pull_request:", WORKFLOW)
         self.assertIn("  push:", WORKFLOW)
