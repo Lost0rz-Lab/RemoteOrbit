@@ -93,3 +93,7 @@ Previous Ready CI 46584044836 passed at 0818a0c only. New revision requires fres
 ## R5 UI refinement and focus release
 
 Earlier card typography (16/15/13pt) and 8pt padding/spacing were too dense. New 28pt panel title, 24pt editor title, 22pt gesture headings, 20pt card title, 18pt action, 14pt supporting text, 16pt card inset and grid gap. Column budget accounts for remote and padding; no font shrink, scrolling remains available. Selected remote uses indigo, fixed footer shows dirty state and typed save/error feedback. Inline recorder uses larger text; recording scrolls to top and returns to the gesture. Search completion, recording completion/cancellation, save/discard and navigation release the panel keyboard lease. Visual density, native material contrast, focus restoration and scroll behavior remain Mac acceptance checks.
+
+## R4 input lifecycle closure
+
+Cancelled modifier-only drains now wait for every owned key; inline cancel uses release-only draining, including Escape. Side-specific modifier conversion checks device-dependent flags with physical-state fallback. Inline lost-release recovery checks physical neutrality every two seconds only while cancelled/draining; no forced release or commit, existing Settings and voice recovery policies remain unchanged. Four new regression methods across R4/R5 plus strengthened width/typography assertions. Prior CI 46586714972 passed at f23e977; new HEAD requires fresh CI and Mac visual/input acceptance.

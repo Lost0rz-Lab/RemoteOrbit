@@ -317,4 +317,36 @@ final class ShortcutCaptureMonitorTests: XCTestCase {
         XCTAssertFalse(machine.handle(modifierInput(55, isDown: false)).shouldSuppress)
         XCTAssertEqual(machine.phase, .inactive)
     }
+
+    func testCancelledModifierOnlyGestureWaitsForAllAdditionalKeys() {
+        var machine = ShortcutCaptureStateMachine()
+        _ = machine.handle(modifierInput(55, isDown: true))
+        XCTAssertFalse(machine.requestCancel().didStop)
+        XCTAssertTrue(machine.handle(.keyDown(keyCode: 11, keyLabel: "B", modifiers: .command, isRepeat: false)).shouldSuppress)
+        XCTAssertFalse(machine.handle(modifierInput(55, isDown: false)).didStop)
+        let finish = machine.handle(.keyUp(keyCode: 11))
+        XCTAssertTrue(finish.shouldSuppress)
+        XCTAssertTrue(finish.didStop)
+        XCTAssertNil(finish.committed)
+    }
+
+    func testCancelledDrainRecoveryRequiresPhysicalNeutral() {
+        var machine = ShortcutCaptureStateMachine()
+        _ = machine.handle(.keyDown(keyCode: 0, keyLabel: "A", modifiers: [], isRepeat: false))
+        _ = machine.requestCancel(releaseOnly: true)
+        XCTAssertFalse(machine.recoverCancelledDrain(isPhysicallyDown: { $0 == 0 }))
+        XCTAssertTrue(machine.recoverCancelledDrain(isPhysicallyDown: { _ in false }))
+        XCTAssertEqual(machine.phase, .inactive)
+        XCTAssertFalse(machine.handle(.keyDown(keyCode: 11, keyLabel: "B", modifiers: [], isRepeat: false)).shouldSuppress)
+    }
+
+    func testPhysicalModifierSideDoesNotInheritOppositeSideDown() {
+        let leftCommand = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
+        XCTAssertTrue(ShortcutCaptureMonitor.modifierIsDown(keyCode: 55, flags: leftCommand, mask: .maskCommand))
+        XCTAssertFalse(ShortcutCaptureMonitor.modifierIsDown(keyCode: 54, flags: leftCommand, mask: .maskCommand))
+        let both = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x60)
+        XCTAssertTrue(ShortcutCaptureMonitor.modifierIsDown(keyCode: 58, flags: both, mask: .maskAlternate))
+        XCTAssertTrue(ShortcutCaptureMonitor.modifierIsDown(keyCode: 61, flags: both, mask: .maskAlternate))
+        XCTAssertFalse(ShortcutCaptureMonitor.modifierIsDown(keyCode: 61, flags: .maskAlternate, mask: .maskAlternate, physicalKeyDown: { _ in false }))
+    }
 }
