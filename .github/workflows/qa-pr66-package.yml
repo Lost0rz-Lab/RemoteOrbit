@@ -13,12 +13,12 @@ jobs:
       - name: Checkout audited source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c1b3878aadd454c1fcd50b091aaba4463a215bfe
+          ref: 5c73d47ea07a65b0bd6e7afcbb291f80e20bce97
           persist-credentials: false
       - name: Build and verify app without installation
         shell: bash
         env:
-          EXPECTED_HEAD: c1b3878aadd454c1fcd50b091aaba4463a215bfe
+          EXPECTED_HEAD: 5c73d47ea07a65b0bd6e7afcbb291f80e20bce97
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -39,14 +39,14 @@ jobs:
           [[ "$ARCHS" == 'arm64 x86_64' || "$ARCHS" == 'x86_64 arm64' ]]
           mkdir -p "$RUNNER_TEMP/remoteorbit-qa"
           OUT="$RUNNER_TEMP/remoteorbit-qa"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/RemoteOrbit-PR66-c1b3878-debug.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/RemoteOrbit-PR66-5c73d47-debug.app.zip"
           printf 'Source: %s\nArchitectures: %s\nBundle: com.lost0rz.RemoteOrbit\nConfiguration: Debug (Swift 6.3.3 release optimizer crash)\nSigning: ad-hoc; not notarized\nPurpose: local QA only; no driver installation\n' "$EXPECTED_HEAD" "$ARCHS" > "$OUT/BUILD-INFO.txt"
-          (cd "$OUT"; shasum -a 256 RemoteOrbit-PR66-c1b3878-debug.app.zip > SHA256SUMS)
+          (cd "$OUT"; shasum -a 256 RemoteOrbit-PR66-5c73d47-debug.app.zip > SHA256SUMS)
           cat "$OUT/BUILD-INFO.txt" "$OUT/SHA256SUMS"
       - name: Upload QA candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: RemoteOrbit-PR66-c1b3878-QA-Debug
+          name: RemoteOrbit-PR66-5c73d47-QA-Debug
           path: ${{ runner.temp }}/remoteorbit-qa/
           if-no-files-found: error
           retention-days: 7
