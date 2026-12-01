@@ -1,0 +1,71 @@
+# Interactive Keymap Overlay — implementation plan
+
+Status: AUDIT_COMPLETE / IMPLEMENTATION_PENDING
+Baseline: `0ba92ed7acda1ee1eb35a4ecd734e23180a18c11`
+Scope: D4 mapping policy and D5 product surface. One feature PR; no release or installation in this PR.
+
+## Product contract
+
+- Invoke the existing inspect-current-keymap action (default TV long press). Show a centered panel occupying approximately 80% of the current display's usable width and height, not macOS native full screen. Preserve translucent native material and adaptive light/dark contrast.
+- All 13 physical buttons and their mapping cards are individually selectable. Default overview retains a central physical remote and legible left/right cards. Selected button opens an inline editor within the same panel; preserve geometry and allow switching buttons without leaving the panel.
+- Single, double and long press are individually visible, including disabled/unconfigured states. Provide applicable preset action search/category selection, custom shortcut recording/clear, enable/disable, permitted trigger/repeat behaviors, reset, cancel and save inside the same panel. No Settings navigation, sheets or secondary editor windows from the overlay. Inline validation and confirmation are permitted.
+- The microphone button is selectable for explanation only; SHORT remains no-op and LONG remains direct RC003 remote voice. Voice receiver configuration and retired voice modes are out of scope.
+- Save applies immediately to the shared configuration; remain open and refresh the overview. Cancel discards only the draft. Close by explicit close, Escape or another deliberate inspect gesture; a release alone never closes the panel. An unsaved draft must not be silently discarded by switching targets or closing (inline save/discard/cancel).
+- The existing settings surface remains available and shares edit policy, not a second preference store.
+
+## Source audit
+
+| Evidence (at baseline) | Consequence |
+| --- | --- |
+| KeyMapping/KeymapOverlay.swift: KeymapOverlayLayout, panelSize 600x550, mapSize 600x500, fixed coordinates, 142pt cards, 8.9pt action font; position uses visible.maxY minus height and 34. | Rework layout, not scale a screenshot; calculate panel from visibleFrame, center and constrain. |
+| KeymapPresentation.resolve uses preferredApplicationRoute and resolved binding/profile; presentation is passed by value into NSHostingView. | Retain resolved route at open and observe store changes; refresh using frozen route, not current panel focus. |
+| KeymapOverlayController uses borderless nonactivating NSPanel, statusBar level, orderFrontRegardless. | Explicit key-window/focus behavior for search and recording; restore prior focus safely on close; no forced activation of unrelated apps. |
+| main.swift around 4455, 6189–6213, 6236–6249, 6284–6287, 6348, 6394, 6566–6571, 6612–6656, 6920: contextualOverlayButton, auto-dismiss work item, HID disconnect, release, new press, repeat action and shutdown. | Replace transient ownership consistently across all sites, not just the window view. Preserve reconnect-held state and normal press/end/cancel paths. |
+| SettingsView.swift 138–183, 1239–1243, 1845+, 2192–2362: sheet-based recorder, private scope/category and gesture normalization. | Extract reusable edit policy, selector and recorder body. Settings may wrap shared body in existing sheet; overlay embeds it inline. |
+| MappingStore.swift 104–129, 180–250, 299–318, 538–612, 741–776: global and app template storage, per-slot global pinning, save-on-mutation. | Single canonical store, explicit scope and target UUID. No implicit global fallback for missing/deleted template. |
+| SettingsView.swift 1747–1766 reset: a globally pinned single binding falls through to global reset. | New editor must reset only writable slots in explicitly chosen scope; avoid copying cross-scope reset behavior. |
+| MappingStore.swift 1080–1120: performSaveBatch, atomic JSON write, UserDefaults mirror; save catches/logs errors. | Add narrowly scoped, result-bearing transaction for a button edit; do not claim disk persistence from a setter. |
+| ShortcutCaptureMonitor.swift: neutral-wait, owned-gesture state, onStopped, cancellation drain; SettingsView.swift 2899–3080 wraps this in ShortcutRecorderSheet. | Reuse state machine, retain capture until release drain, do not replace with ad-hoc keyDown or introduce competing monitors. |
+| AGENTS.md and KeymapOverlayTests.swift | Preserve microphone invariant and 300ms threshold, existing app/gesture behavior; machine installation outside CI. |
+| .github/workflows/remoteorbit-ci.yml | V2 reusable CI; Draft skips governed product tests. AGENTS.md's older runner-label statement is stale relative to executable workflow; do not change runner authorization in this feature. |
+
+## Architecture decision
+
+Options: (A) enlarge preview and navigate to Settings (rejected: product contract); (B) copy Settings behavior to overlay with independent writes (rejected: divergent policy and persistence); (C) shared mapping editor policy plus shared inline recorder and host-specific UI, existing store authority (selected). No new config schema, provider, driver or background process.
+
+State ownership:
+- MappingStore owns committed configuration and persistence. Use scoped button edit snapshot/draft as transient UI state, not a persisted shadow store.
+- On open, capture target application route before any panel focus change, resolve and freeze active template UUID. Keep the app identity and scope visible. If no active template exists, explicitly display global effective scope; never create a template or silently redirect a stale template edit. Existing template management stays in Settings.
+- Model writable slots individually. Global pins display their effective global source; an app edit cannot modify them. Explicit global scope changes only global configuration. A draft is tied to button + scope + template identity. Revalidate target, pin state and original relevant values at save; if changed elsewhere, show reload/conflict instead of silently overwriting. Do not store merged effective profiles back into unrelated template slots.
+- Reuse existing action catalog restrictions and repeat/advanced-gesture compatibility; no unrestricted voice-only actions. Reset uses correct global/template preset for writable slots only.
+- Proposed save transaction: validate complete draft and target, stage configuration in memory, encode and atomically write canonical file, then publish committed state and update legacy mirror. Reuse existing persistence helpers or minimally refactor them; no partial write on failed transaction. Preserve existing schema and unrelated mappings. Test success, failure and stale target. Do not change broad persistence behavior unnecessarily.
+- A keyboard-capture owner is unique across both hosts; either reject a second capture or terminate/drain the first before starting another. Capture requests are bound to original button, slot and session identity; late callbacks cannot update a different draft. Esc cancels recording first; outside recording it exits editor/panel via dirty-state policy. Permission failure remains inline and recoverable. Search and ordinary keyboard input must not be captured unless recording.
+- Overlay lifecycle: closed -> overview -> editing -> recording (with draining transition) -> editing/overview -> closed. Distinct physical inspect gesture opens/toggles once; duplicate/repeat events in a held press do not toggle. Release re-arms invocation without closing. Remove obsolete timer and disconnect/release dismissal coupling; on HID disconnect preserve usable mouse/keyboard panel and normal HID cleanup, on shutdown cancel/drain safely. Do not strand held injected keys or reroute existing press leases. Review focus behavior during real voice capture; never interrupt or change voice ownership from this feature.
+
+## Implementation work packages (same PR)
+
+### WP01 — adaptive panel and lifecycle
+Refactor KeymapOverlay.swift/controller and only the contextual-action seam of main.swift. Geometry from chosen screen visibleFrame; minimum readable font sizes, responsive rows, scrolling on limited heights, no overlapping/truncated cards, selected state, dark/light, accessible buttons and labels. Prefer system materials; no forced window resize when editing. Preserve 13-button spatial identity and clickable directional/volume subdivisions. Keep existing read model tests or update expectations intentionally for disabled slots.
+
+### WP02 — shared inline edit workflow
+Extract scope-aware mapping edit policy and preset filtering from SettingsView.swift, with shared reusable action selection and recorder content using ShortcutCaptureMonitor. Add inline editing with search, selection, per-slot scope/status, enable, repeat, record/clear, reset, save/cancel. Introduce only necessary scoped draft/transaction support in MappingStore. Reuse published updates and avoid focus-dependent route changes. No duplicate action definitions or preference schemas. Preserve Settings navigation and voice-specific screens.
+
+### WP03 — concentrated validation and integration
+Add tests for geometry, session lifecycle, repeated invocation, release/disconnect, frozen route, app/global slot isolation, missing or changed template, draft cancellation, reset scope, save atomicity/error, recorder ownership/drain/late callback and action category parity. Keep existing KeymapOverlayTests, SettingsMappingNavigationTests, MappingStoreRoutingTests, ShortcutCaptureMonitorTests, ButtonGestureRecognizerTests, ButtonActionTests, HIDButtonDownPolicyTests, RemoteVoiceKeyMappingTests and applicable voice product contracts. Prefer behavioral tests over string-only source tests.
+Update docs/DOMAIN_MAP.md and README product entry as appropriate. Check CI catalog for new Swift files/tests (settings-focused and shortcuts-focused routes); extend only affected paths/test IDs when necessary. main.swift is shared by broad existing lanes; do not weaken routes or expand unrelated coverage. No new runner or workflow.
+
+## Acceptance matrix
+
+| Case | Expected |
+| --- | --- |
+| Open from Chrome/Codex/unknown app, move focus to overlay/search | Same target scope and effective mapping throughout session; unknown app clearly global. |
+| TV long hold, release, repeated callbacks, subsequent deliberate hold | One open; release remains open; duplicates ignored; next deliberate invocation closes subject to draft handling. |
+| Click all 13 buttons and cards | Correct selection; microphone explanation only; no Settings opening. |
+| Edit single/double/long using presets, search, custom chord, clear, repeat | All in panel; valid choices only; correct slot changes. |
+| Record with held modifiers, cancel with release pending, switch/close during recording | Existing neutral/drain semantics; no leaked events/late writes/second active monitor. |
+| Save global and app-specific mappings; pinned slots; stale/deleted template; reset | Correct authority, unchanged unrelated slots, explicit conflict/error, correct default. |
+| Cancel dirty draft; save failure; restart | No silent commit, no false success, successful save round trips. |
+| Small laptop, large display, multiple displays, dark/light, accessibility | Legible adaptive UI, centered current display, all controls reachable. |
+| Existing microphone short/long, normal shortcuts, BLE/HID reconnect | No changed voice or driver semantics; no stuck presses. |
+
+Remote evidence: two review passes (feature/contract and regression/negative paths), actual governed Ready CI, no merge before applicable checks. Draft status is not a product test pass. Real macOS panel rendering, input capture permissions/focus, remote physical gestures and voice continuity require separate real-device verification; do not install or change TCC, driver, LaunchAgent or production process via CI. Record actual outcomes and unresolved checks; current plan is source audit only, no build or hardware tests run.
