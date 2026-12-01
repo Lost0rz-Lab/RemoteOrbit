@@ -4452,10 +4452,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let voiceReceiverReadinessMonitor = VoiceReceiverReadinessMonitor()
     private var lastReceiverReadiness: VoiceReceiverReadiness = .inactive
     private let keymapOverlayController = KeymapOverlayController()
-    /// The contextual mapping overlay is a press-and-hold surface. Keep the
-    /// originating button so its release can dismiss only its own overlay.
-    private var contextualOverlayButton: RemoteButton?
-    private var contextualOverlayAutoDismissWorkItem: DispatchWorkItem?
+    // Re-arm inspection on release without dismissing the interactive panel.
+    private var keymapInvocationGate = KeymapInvocationGate()
     /// Buttons that were physically held when HID disappeared. Their next
     /// report is a transport re-announcement, not a new click; keep the
     /// marker until the matching release arrives.
@@ -6186,31 +6184,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.buttonGestureRecognizer.cancelAll()
                 self.repeatGestureHUDButtons.removeAll()
                 self.actionHUD.dismiss()
-                if let button = self.contextualOverlayButton {
-                    if self.reconnectHeldButtons.contains(button) {
-                        // A long-held button can outlive the BLE HID link's
-                        // supervision timeout. Keep the press-and-hold panel
-                        // alive and let the first post-reconnect report decide
-                        // whether the physical key was released.
-                        print(
-                            "[KEYMAP] HID 断开，保留 \(button.displayName) 浮层；"
-                                + "等待真实 button up，不合成释放"
-                        )
-                    } else {
-                        // If the panel's source button was not held at the
-                        // moment of removal, it is safe to close it. This is
-                        // the only disconnect path that dismisses the panel;
-                        // a held long press remains tied to release.
-                        self.closeTransientContextualOverlay()
-                        self.contextualOverlayButton = nil
-                        print(
-                            "[KEYMAP] HID 断开且 \(button.displayName) 未按下，"
-                                + "隐藏当前快捷映射浮层"
-                        )
-                    }
-                } else {
-                    self.closeTransientContextualOverlay()
-                }
+                self.keymapInvocationGate.preserveHeld(self.reconnectHeldButtons)
             } else if !self.reconnectHeldButtons.isEmpty {
                 print("[HID] reconnected; waiting for held-button release")
             }
@@ -6231,11 +6205,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         hidMonitor.onButtonEdgeAt = { [weak self] button, isDown, timestamp in
             guard let self else { return }
-            // Dismiss before resolving the release mapping. The active
-            // template may have changed while the overlay was visible, and a
-            // disabled/re-routed release must never strand the panel.
+            // Release re-arms inspection even if the mapping changed.
             if !isDown {
-                self.dismissContextualOverlay(for: button)
+                self.keymapInvocationGate.release(button)
             }
             if self.reconnectHeldButtons.contains(button) {
                 if isDown {
@@ -6246,7 +6218,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 self.reconnectHeldButtons.remove(button)
-                self.dismissContextualOverlay(for: button)
                 print("[HID] \(button.displayName) reconnect release recovered")
                 return
             }
@@ -6281,10 +6252,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let binding: ButtonBinding
             let targetApplicationBundleIdentifier: String?
             if isDown {
-                if self.contextualOverlayAutoDismissWorkItem != nil,
-                   self.contextualOverlayButton == nil {
-                    self.closeTransientContextualOverlay()
-                }
                 binding = self.mappingStore.beginPress(for: button)
                 targetApplicationBundleIdentifier = self.mappingStore
                     .activePressApplicationBundleIdentifier(for: button)
@@ -6345,7 +6312,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.buttonGestureRecognizer.handleUp(button: button, at: timestamp)
                     _ = self.mappingStore.endPress(for: button)
                     self.repeatGestureHUDButtons.remove(button)
-                    self.dismissContextualOverlay(for: button)
                     return
                 }
                 binding = self.mappingStore.endPress(for: button)
@@ -6391,7 +6357,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         "[KEY] \(button.displayName) scroll cancel → \(binding.displayName); sent=\(sent)"
                     )
                 }
-                self.dismissContextualOverlay(for: button)
                 let sent = KeyInjector.sendUp(binding)
                 print("[KEY] \(button.displayName) up → \(binding.displayName); sent=\(sent)")
             }
@@ -6617,42 +6582,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) -> Bool {
         guard case .preset(.inspectCurrentKeymap) = binding else { return false }
         actionHUD.dismiss()
-        contextualOverlayAutoDismissWorkItem?.cancel()
-        contextualOverlayAutoDismissWorkItem = nil
+        guard keymapInvocationGate.accept(button, isHeld: holdBound) else { return true }
 
-        if !holdBound && keymapOverlayController.isVisible {
+        if keymapOverlayController.isVisible {
             keymapOverlayController.close()
-            contextualOverlayButton = nil
             print("[KEYMAP] \(button.displayName) \(gesture) → 隐藏当前快捷映射")
-            return true
-        }
-
-        keymapOverlayController.show(store: mappingStore)
-        if holdBound {
-            contextualOverlayButton = button
         } else {
-            contextualOverlayButton = nil
-            let work = DispatchWorkItem { [weak self] in
-                self?.closeTransientContextualOverlay()
-            }
-            contextualOverlayAutoDismissWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+            keymapOverlayController.show(store: mappingStore)
+            print("[KEYMAP] \(button.displayName) \(gesture) → 显示当前快捷映射")
         }
-        print("[KEYMAP] \(button.displayName) \(gesture) → 显示当前快捷映射")
         return true
-    }
-
-    private func closeTransientContextualOverlay() {
-        contextualOverlayAutoDismissWorkItem?.cancel()
-        contextualOverlayAutoDismissWorkItem = nil
-        keymapOverlayController.close()
-    }
-
-    private func dismissContextualOverlay(for button: RemoteButton) {
-        guard contextualOverlayButton == button else { return }
-        closeTransientContextualOverlay()
-        contextualOverlayButton = nil
-        print("[KEYMAP] \(button.displayName) 松开 → 隐藏当前快捷映射")
     }
 
     private func actionHUDState(
@@ -6917,8 +6856,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voiceFocusSafetyWorkItem?.cancel()
         voiceFocusSafetyWorkItem = nil
         voiceFocusTransactions.cancelAll()
-        closeTransientContextualOverlay()
-        contextualOverlayButton = nil
+        keymapOverlayController.close()
+        keymapInvocationGate.reset()
         reconnectHeldButtons.removeAll()
         voicePress.stop()
         if !RuntimeEnvironment.isRunningTests {

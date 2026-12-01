@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import RemoteOrbit
 
@@ -101,5 +102,44 @@ final class KeymapOverlayTests: XCTestCase {
         XCTAssertTrue(profile.isEnabled)
         XCTAssertEqual(profile.longPress, .preset(.inspectCurrentKeymap))
         XCTAssertEqual(profile.longPressBehavior, .triggerOnce)
+    }
+
+    func testPanelOccupiesCenteredEightyPercentOfUsableScreen() {
+        let screen = NSRect(x: -1920, y: 24, width: 1920, height: 1056)
+        let frame = KeymapOverlayLayout.panelFrame(in: screen)
+        XCTAssertEqual(frame.width, screen.width * 0.8, accuracy: 0.001)
+        XCTAssertEqual(frame.height, screen.height * 0.8, accuracy: 0.001)
+        XCTAssertEqual(frame.midX, screen.midX, accuracy: 0.001)
+        XCTAssertEqual(frame.midY, screen.midY, accuracy: 0.001)
+        XCTAssertTrue(screen.contains(frame))
+    }
+
+    func testHeldInspectionTogglesOnceUntilRelease() {
+        var gate = KeymapInvocationGate()
+        XCTAssertTrue(gate.accept(.tv, isHeld: true))
+        XCTAssertFalse(gate.accept(.tv, isHeld: true))
+        gate.release(.tv)
+        XCTAssertTrue(gate.accept(.tv, isHeld: true))
+        XCTAssertFalse(gate.accept(.tv, isHeld: true))
+    }
+
+    func testReconnectPreservesHeldInspectionWithoutBlockingOtherButtons() {
+        var gate = KeymapInvocationGate()
+        XCTAssertTrue(gate.accept(.tv, isHeld: true))
+        gate.preserveHeld([.tv])
+        XCTAssertFalse(gate.accept(.tv, isHeld: true))
+        XCTAssertTrue(gate.accept(.menu, isHeld: false))
+        gate.release(.tv)
+        XCTAssertTrue(gate.accept(.tv, isHeld: false))
+        XCTAssertTrue(gate.accept(.tv, isHeld: false))
+    }
+
+    func testLostHoldAndShutdownRearmInspection() {
+        var gate = KeymapInvocationGate()
+        XCTAssertTrue(gate.accept(.tv, isHeld: true))
+        gate.preserveHeld([])
+        XCTAssertTrue(gate.accept(.tv, isHeld: true))
+        gate.reset()
+        XCTAssertTrue(gate.accept(.tv, isHeld: true))
     }
 }

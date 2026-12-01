@@ -1,9 +1,8 @@
 // KeymapOverlay.swift — contextual remote-control map
 //
 // Shows the effective mapping for the current foreground application as a
-// translucent, controller-shaped reference. The remote outline mirrors the
-// physical voice remote geometry; action labels are connected to the
-// corresponding physical button with leader lines.
+// translucent, interactive controller-shaped reference. The target route is
+// captured before the panel can take keyboard focus.
 
 import AppKit
 import SwiftUI
@@ -166,60 +165,77 @@ struct KeymapPresentation: Equatable {
     }
 }
 
-private enum KeymapOverlayLayout {
-    static let panelSize = NSSize(width: 600, height: 550)
-    static let mapSize = CGSize(width: 600, height: 500)
-    static let remoteFrame = CGRect(x: 245, y: 10, width: 110, height: 420)
+enum KeymapOverlayLayout {
+    static func panelFrame(in visibleFrame: NSRect) -> NSRect {
+        let width = visibleFrame.width * 0.8
+        let height = visibleFrame.height * 0.8
+        return NSRect(x: visibleFrame.midX - width / 2,
+                      y: visibleFrame.midY - height / 2,
+                      width: width, height: height)
+    }
+}
+
+/// A held inspect action can produce repeated gesture callbacks. Only the
+/// first callback may toggle the panel. Release merely re-arms the action.
+struct KeymapInvocationGate {
+    private var heldButtons: Set<RemoteButton> = []
+
+    mutating func accept(_ button: RemoteButton, isHeld: Bool) -> Bool {
+        if heldButtons.contains(button) { return false }
+        if isHeld { heldButtons.insert(button) }
+        return true
+    }
+
+    mutating func release(_ button: RemoteButton) {
+        heldButtons.remove(button)
+    }
+
+    mutating func preserveHeld(_ buttons: Set<RemoteButton>) {
+        heldButtons.formIntersection(buttons)
+    }
+
+    mutating func reset() {
+        heldButtons.removeAll()
+    }
+}
+
+private final class KeymapPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
 }
 
 final class KeymapOverlayController {
-    private var panel: NSPanel?
-    private var hostingView: NSHostingView<KeymapOverlayView>?
+    private var panel: KeymapPanel?
 
-    var isVisible: Bool {
-        panel?.isVisible == true
-    }
+    var isVisible: Bool { panel?.isVisible == true }
 
     func show(store: MappingStore) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
-                self?.show(store: store)
-            }
+            DispatchQueue.main.async { [weak self] in self?.show(store: store) }
             return
         }
+        guard !isVisible else { return }
 
-        present(KeymapPresentation.resolve(store: store))
-    }
+        // Capture before the interactive panel can change the focused app.
+        let route = MappingStore.preferredApplicationRoute()
+        guard let screen = NSScreen.screens.first(where: {
+            $0.frame.contains(NSEvent.mouseLocation)
+        }) ?? NSScreen.main ?? NSScreen.screens.first else { return }
 
-    func close() {
-        panel?.orderOut(nil)
-    }
-
-    private func present(_ presentation: KeymapPresentation) {
-        let view = KeymapOverlayView(
-            presentation: presentation
+        let frame = KeymapOverlayLayout.panelFrame(in: screen.visibleFrame)
+        let panel = KeymapPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
         )
-
-        let panel: NSPanel
-        if let existing = self.panel {
-            panel = existing
-            hostingView?.rootView = view
-        } else {
-            panel = NSPanel(
-                contentRect: NSRect(origin: .zero, size: KeymapOverlayLayout.panelSize),
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            let hosting = NSHostingView(rootView: view)
-            hosting.frame = NSRect(origin: .zero, size: KeymapOverlayLayout.panelSize)
-            hosting.autoresizingMask = [.width, .height]
-            panel.contentView = hosting
-            hostingView = hosting
-            self.panel = panel
-        }
-
-        panel.setContentSize(KeymapOverlayLayout.panelSize)
+        let view = KeymapOverlayView(store: store, route: route, onClose: { [weak self] in
+            self?.close()
+        })
+        let hosting = NSHostingView(rootView: view)
+        hosting.frame = NSRect(origin: .zero, size: frame.size)
+        hosting.autoresizingMask = [.width, .height]
+        panel.contentView = hosting
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.backgroundColor = .clear
@@ -228,371 +244,215 @@ final class KeymapOverlayController {
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        position(panel)
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.setFrame(frame, display: true)
+        self.panel = panel
+        // Do not steal keyboard focus just to inspect the current mapping.
         panel.orderFrontRegardless()
     }
 
-    private func position(_ panel: NSPanel) {
-        let screen = NSScreen.screens.first(where: {
-            $0.frame.contains(NSEvent.mouseLocation)
-        }) ?? NSScreen.main ?? NSScreen.screens.first
-        guard let screen else { return }
-        let visible = screen.visibleFrame
-        let origin = NSPoint(
-            x: visible.midX - panel.frame.width / 2,
-            y: visible.maxY - panel.frame.height - 34
-        )
-        panel.setFrameOrigin(origin)
+    func close() {
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        panel = nil
     }
 }
 
 struct KeymapOverlayView: View {
-    let presentation: KeymapPresentation
+    @ObservedObject var store: MappingStore
+    let route: ApplicationRouteSnapshot
+    let onClose: () -> Void
+    @State private var selectedButton: RemoteButton?
 
-    private struct CalloutSpec: Identifiable {
-        enum Side { case left, right }
+    private let leftButtons: [RemoteButton] = [.power, .left, .down, .back, .home, .menu]
+    private let rightButtons: [RemoteButton] = [.microphone, .up, .ok, .right, .volumeUp, .volumeDown, .tv]
 
-        let button: RemoteButton
-        let side: Side
-        let y: CGFloat
-
-        var id: String { button.id }
-    }
-
-    private let callouts: [CalloutSpec] = [
-        CalloutSpec(button: .power, side: .left, y: 38),
-        CalloutSpec(button: .left, side: .left, y: 110),
-        CalloutSpec(button: .down, side: .left, y: 190),
-        CalloutSpec(button: .back, side: .left, y: 270),
-        CalloutSpec(button: .home, side: .left, y: 350),
-        CalloutSpec(button: .menu, side: .left, y: 430),
-        CalloutSpec(button: .microphone, side: .right, y: 38),
-        CalloutSpec(button: .up, side: .right, y: 105),
-        CalloutSpec(button: .ok, side: .right, y: 175),
-        CalloutSpec(button: .right, side: .right, y: 245),
-        CalloutSpec(button: .volumeUp, side: .right, y: 315),
-        CalloutSpec(button: .volumeDown, side: .right, y: 385),
-        CalloutSpec(button: .tv, side: .right, y: 455),
-    ]
-
-    private var buttonMap: [RemoteButton: KeymapButtonPresentation] {
-        Dictionary(uniqueKeysWithValues: presentation.buttons.map { ($0.button, $0) })
+    private var presentation: KeymapPresentation {
+        KeymapPresentation.resolve(store: store, route: route)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            map
-            footer
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 850
+            VStack(spacing: 16) {
+                header
+                if compact {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            remoteBody
+                                .frame(width: 160, height: 420)
+                            HStack(alignment: .top, spacing: 12) {
+                                mappingColumn(leftButtons)
+                                mappingColumn(rightButtons)
+                            }
+                        }
+                        .padding(4)
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 24) {
+                        ScrollView { mappingColumn(leftButtons).padding(4) }
+                            .frame(maxWidth: .infinity)
+                        remoteBody
+                            .frame(width: min(geometry.size.width * 0.19, 230),
+                                   height: min(max(geometry.size.height - 170, 1), 650))
+                        ScrollView { mappingColumn(rightButtons).padding(4) }
+                            .frame(maxWidth: .infinity)
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+                footer
+            }
+            .padding(compact ? 16 : 24)
         }
-        .frame(
-            width: KeymapOverlayLayout.panelSize.width,
-            height: KeymapOverlayLayout.panelSize.height
-        )
-        .background(.ultraThinMaterial)
-        .background(Color.white.opacity(0.28))
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .stroke(Color.white.opacity(0.82), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.20), radius: 28, y: 14)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .onExitCommand(perform: onClose)
     }
 
-    private var map: some View {
-        ZStack {
-            leaderLines
-            ForEach(callouts) { spec in
-                callout(spec)
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("快捷映射控制台").font(.title2.weight(.semibold))
+                Text("\(presentation.appName) · \(presentation.scopeName)")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
-            remoteBody
-                .frame(
-                    width: KeymapOverlayLayout.remoteFrame.width,
-                    height: KeymapOverlayLayout.remoteFrame.height
-                )
-                .position(
-                    x: KeymapOverlayLayout.remoteFrame.midX,
-                    y: KeymapOverlayLayout.remoteFrame.midY
-                )
+            Spacer()
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill").font(.title2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭快捷映射")
         }
-        .frame(width: KeymapOverlayLayout.mapSize.width, height: KeymapOverlayLayout.mapSize.height)
-        .background(Color.black.opacity(0.025))
     }
 
-    private var leaderLines: some View {
-        Canvas { context, _ in
-            for spec in callouts {
-                let anchor = anchorPoint(for: spec.button)
-                let remoteEdgeX = spec.side == .left
-                    ? KeymapOverlayLayout.remoteFrame.minX
-                    : KeymapOverlayLayout.remoteFrame.maxX
-                let elbowX = spec.side == .left ? 180.0 : 420.0
-                let cardEdgeX = spec.side == .left ? 157.0 : 443.0
-
-                var path = Path()
-                path.move(to: anchor)
-                path.addLine(to: CGPoint(x: remoteEdgeX, y: anchor.y))
-                path.addLine(to: CGPoint(x: elbowX, y: anchor.y))
-                path.addLine(to: CGPoint(x: elbowX, y: spec.y))
-                path.addLine(to: CGPoint(x: cardEdgeX, y: spec.y))
-                context.stroke(
-                    path,
-                    with: .color(Color.black.opacity(0.30)),
-                    style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
-                )
-
-                let dot = Path(ellipseIn: CGRect(
-                    x: anchor.x - 2.5,
-                    y: anchor.y - 2.5,
-                    width: 5,
-                    height: 5
-                ))
-                context.fill(dot, with: .color(Color.teal.opacity(0.95)))
+    private func mappingColumn(_ buttons: [RemoteButton]) -> some View {
+        VStack(spacing: 8) {
+            ForEach(buttons) { button in
+                mappingCard(button)
             }
         }
-        .allowsHitTesting(false)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
-    private func callout(_ spec: CalloutSpec) -> some View {
-        let item = buttonMap[spec.button]
-            ?? KeymapButtonPresentation(
-                button: spec.button,
-                lines: [KeymapActionLine(
-                    id: "\(spec.button.rawValue)-missing",
-                    gesture: "单击",
-                    action: "未配置"
-                )]
-            )
-
-        return VStack(alignment: spec.side == .left ? .trailing : .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                if spec.side == .right { Spacer(minLength: 0) }
-                Text(spec.button.displayName)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.96))
-                    .shadow(color: .black.opacity(0.78), radius: 1.4, y: 0.7)
-                Image(systemName: symbolName(for: spec.button))
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Color.teal.opacity(0.92))
-                if spec.side == .left { Spacer(minLength: 0) }
-            }
-
-            ForEach(item.lines) { line in
-                HStack(spacing: 4) {
-                    if spec.side == .right { Spacer(minLength: 0) }
-                    Text(line.gesture)
-                        .font(.system(size: 8.7, weight: .semibold, design: .rounded))
-                        .foregroundStyle(gestureColor(line.gesture))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .shadow(color: .black.opacity(0.78), radius: 1.2, y: 0.6)
-                    Text(line.action)
-                        .font(.system(size: 8.9, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.98))
-                        .lineLimit(2)
-                        .multilineTextAlignment(spec.side == .left ? .trailing : .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 96, alignment: spec.side == .left ? .trailing : .leading)
-                        .layoutPriority(1)
-                        .shadow(color: .black.opacity(0.78), radius: 1.2, y: 0.6)
-                    if spec.side == .left { Spacer(minLength: 0) }
+    private func mappingCard(_ button: RemoteButton) -> some View {
+        let lines = presentation.buttons.first(where: { $0.button == button })?.lines ?? []
+        let selected = selectedButton == button
+        return Button {
+            selectedButton = button
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(button.displayName, systemImage: symbolName(for: button))
+                    .font(.system(size: 17, weight: .semibold))
+                ForEach(lines) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(line.gesture)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text(line.action)
+                            .font(.system(size: 15))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
                 }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.08),
+                                  lineWidth: selected ? 2 : 1)
+            }
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(width: 142, alignment: spec.side == .left ? .trailing : .leading)
-        .frame(minHeight: 64, alignment: spec.side == .left ? .trailing : .leading)
-        .background(Color.black.opacity(0.50))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(Color.white.opacity(0.28), lineWidth: 1)
-        )
-        .position(
-            x: spec.side == .left ? 86 : 514,
-            y: spec.y
-        )
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var remoteBody: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.25),
-                            Color.white.opacity(0.08),
-                            Color.black.opacity(0.16),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .stroke(Color.black.opacity(0.16), lineWidth: 1.25)
-                )
-                .shadow(color: .black.opacity(0.18), radius: 14, y: 7)
+        GeometryReader { geometry in
+            let scale = min(geometry.size.width / 160, geometry.size.height / 420)
+            ZStack {
+                RoundedRectangle(cornerRadius: 34)
+                    .fill(Color.primary.opacity(0.09))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 34)
+                            .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
+                    }
+                remoteButton(.power, size: 36).position(x: 47, y: 40)
+                remoteButton(.microphone, size: 36).position(x: 113, y: 40)
 
-            LinearGradient(
-                colors: [Color.white.opacity(0.18), .clear, Color.cyan.opacity(0.08)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-
-            remoteButtons
-        }
-    }
-
-    private var remoteButtons: some View {
-        ZStack {
-            remoteButton(.power, size: 22).position(x: 32, y: 30)
-            remoteButton(.microphone, size: 22).position(x: 78, y: 30)
-
-            dPad.position(x: 55, y: 106)
-
-            remoteButton(.back, size: 25).position(x: 26, y: 190)
-            volumeRocker.position(x: 82, y: 235)
-            remoteButton(.home, size: 25).position(x: 26, y: 238)
-            remoteButton(.menu, size: 25).position(x: 26, y: 302)
-            remoteButton(.tv, size: 25).position(x: 82, y: 302)
-        }
-    }
-
-    private var dPad: some View {
-        ZStack {
-            Circle()
-                .fill(Color.black.opacity(0.52))
-                .frame(width: 98, height: 98)
-                .overlay(
-                    Circle()
-                        .stroke(Color.black.opacity(0.46), lineWidth: 1)
-                )
-            Circle()
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-                .frame(width: 64, height: 64)
-            Circle()
-                .fill(Color.black.opacity(0.52))
-                .frame(width: 42, height: 42)
-                .overlay(
-                    Circle()
-                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                )
-            Text("OK")
-                .font(.system(size: 7, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.80))
-            directionSymbol("chevron.up", x: 49, y: 12)
-            directionSymbol("chevron.left", x: 12, y: 49)
-            directionSymbol("chevron.right", x: 86, y: 49)
-            directionSymbol("chevron.down", x: 49, y: 86)
-        }
-        .frame(width: 98, height: 98)
-    }
-
-    private var volumeRocker: some View {
-        Capsule(style: .continuous)
-            .fill(Color.black.opacity(0.50))
-            .frame(width: 24, height: 72)
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
-            )
-            .overlay(
-                VStack(spacing: 15) {
-                    Text("+")
-                    Divider().overlay(Color.white.opacity(0.16)).frame(width: 15)
-                    Text("−")
+                ZStack {
+                    Circle().fill(Color.primary.opacity(0.08)).frame(width: 132, height: 132)
+                    remoteButton(.up, size: 36).position(x: 66, y: 20)
+                    remoteButton(.left, size: 36).position(x: 20, y: 66)
+                    remoteButton(.ok, size: 42).position(x: 66, y: 66)
+                    remoteButton(.right, size: 36).position(x: 112, y: 66)
+                    remoteButton(.down, size: 36).position(x: 66, y: 112)
                 }
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.82))
-            )
+                .frame(width: 132, height: 132)
+                .position(x: 80, y: 140)
+
+                remoteButton(.back, size: 42).position(x: 45, y: 236)
+                remoteButton(.home, size: 42).position(x: 45, y: 294)
+                VStack(spacing: 4) {
+                    remoteButton(.volumeUp, size: 40)
+                    remoteButton(.volumeDown, size: 40)
+                }
+                .padding(4)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .position(x: 115, y: 265)
+                remoteButton(.menu, size: 42).position(x: 45, y: 352)
+                remoteButton(.tv, size: 42).position(x: 115, y: 352)
+            }
+            .frame(width: 160, height: 420)
+            .scaleEffect(scale)
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("遥控器")
     }
 
     private func remoteButton(_ button: RemoteButton, size: CGFloat) -> some View {
-        ZStack {
-            Circle()
-                .fill(Color.black.opacity(0.50))
-                .overlay(
-                    Circle()
-                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                )
-            if button == .volumeUp {
-                Text("+")
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-            } else if button == .volumeDown {
-                Text("−")
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-            } else {
-                Image(systemName: symbolName(for: button))
-                    .font(.system(size: size * 0.30, weight: .medium))
+        let selected = selectedButton == button
+        return Button {
+            selectedButton = button
+        } label: {
+            ZStack {
+                Circle().fill(selected ? Color.accentColor : Color.primary.opacity(0.16))
+                if button == .ok {
+                    Text("OK").font(.system(size: 12, weight: .semibold))
+                } else {
+                    Image(systemName: symbolName(for: button))
+                        .font(.system(size: 15, weight: .semibold))
+                }
             }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .frame(width: size, height: size)
+            .contentShape(Circle())
         }
-        .frame(width: size, height: size)
-        .foregroundStyle(.white.opacity(0.82))
-    }
-
-    private func directionSymbol(_ name: String, x: CGFloat, y: CGFloat) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.76))
-            .position(x: x, y: y)
+        .buttonStyle(.plain)
+        .accessibilityLabel(button.displayName)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var footer: some View {
-        VStack(spacing: 4) {
-            Text(presentation.appName)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .frame(maxWidth: 210)
-                .shadow(color: .black.opacity(0.92), radius: 2, y: 1)
-
-            HStack(spacing: 15) {
-                legend("单击", color: .cyan)
-                legend("双击", color: .mint)
-                legend("长按", color: .orange)
-            }
-            .frame(maxWidth: .infinity, alignment: .center)
+        HStack {
+            Text(selectedButton.map { "已选择：\($0.displayName)" } ?? "点击遥控器按键或映射卡片")
+            Spacer()
+            Text("再次触发快捷映射或按 Esc 关闭")
         }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-    }
-
-    private func legend(_ title: String, color: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.primary.opacity(0.68))
-                .shadow(color: .black.opacity(0.16), radius: 0.7, y: 0.4)
-        }
-    }
-
-    private func anchorPoint(for button: RemoteButton) -> CGPoint {
-        switch button {
-        case .power: return CGPoint(x: 277, y: 40)
-        case .microphone: return CGPoint(x: 323, y: 40)
-        case .up: return CGPoint(x: 300, y: 79)
-        case .left: return CGPoint(x: 263, y: 116)
-        case .ok: return CGPoint(x: 300, y: 116)
-        case .right: return CGPoint(x: 337, y: 116)
-        case .down: return CGPoint(x: 300, y: 153)
-        case .back: return CGPoint(x: 271, y: 200)
-        case .volumeUp: return CGPoint(x: 327, y: 218)
-        case .home: return CGPoint(x: 271, y: 248)
-        case .volumeDown: return CGPoint(x: 327, y: 252)
-        case .menu: return CGPoint(x: 271, y: 312)
-        case .tv: return CGPoint(x: 327, y: 312)
-        }
-    }
-
-    private func gestureColor(_ gesture: String) -> Color {
-        if gesture.contains("双击") { return .mint }
-        if gesture.contains("长按") { return .orange }
-        return .cyan
+        .font(.callout)
+        .foregroundStyle(.secondary)
     }
 
     private func symbolName(for button: RemoteButton) -> String {
