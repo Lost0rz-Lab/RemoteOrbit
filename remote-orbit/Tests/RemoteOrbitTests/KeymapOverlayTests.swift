@@ -278,14 +278,16 @@ final class KeymapOverlayTests: XCTestCase {
         }
     }
 
-    func testResponsiveOverviewUsesMoreColumnsOnLargerDisplays() {
-        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 600), 1)
+    func testCenteredLayoutKeepsEqualSideColumnsOnDifferentDisplays() {
         XCTAssertGreaterThanOrEqual(KeymapOverlayLayout.primaryFontSize, 18)
         XCTAssertGreaterThanOrEqual(KeymapOverlayLayout.cardTitleSize, 20)
         XCTAssertGreaterThanOrEqual(KeymapOverlayLayout.secondaryFontSize, 14)
-        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 800), 2)
-        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 1024), 3)
-        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 1536), 4)
+        for panelWidth: CGFloat in [600, 800, 1024, 1536] {
+            let widths = KeymapOverlayLayout.centeredWidths(panelWidth: panelWidth)
+            XCTAssertGreaterThan(widths.side, 0)
+            XCTAssertEqual(widths.side * 2 + widths.remote + widths.gap * 2 + widths.padding * 2,
+                           panelWidth, accuracy: 0.01)
+        }
     }
 
     func testScopeSwitchProjectsTheSelectedScopeInsteadOfFrozenInitialScope() throws {

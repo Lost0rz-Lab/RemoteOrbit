@@ -200,20 +200,17 @@ struct KeymapConsoleButtonStyle: ButtonStyle {
 enum KeymapOverlayLayout {
     static let leftButtons: [RemoteButton] = [.power, .left, .down, .back, .home, .menu]
     static let rightButtons: [RemoteButton] = [.microphone, .up, .ok, .right, .volumeUp, .volumeDown, .tv]
-    static let cardMinimumWidth: CGFloat = 232
-    static let cardSpacing: CGFloat = 16
     static let primaryFontSize: CGFloat = 18
     static let cardTitleSize: CGFloat = 20
     static let secondaryFontSize: CGFloat = 14
 
-    static func overviewRemoteWidth(panelWidth: CGFloat) -> CGFloat {
-        min(max(panelWidth * 0.17, 116), 240)
-    }
-
-    static func overviewColumnCount(panelWidth: CGFloat) -> Int {
-        let padding: CGFloat = panelWidth < 850 ? 32 : 56
-        let available = panelWidth - padding - overviewRemoteWidth(panelWidth: panelWidth) - 32
-        return max(1, min(4, Int((available + cardSpacing) / (cardMinimumWidth + cardSpacing))))
+    static func centeredWidths(panelWidth: CGFloat) -> (side: CGFloat, remote: CGFloat, gap: CGFloat, padding: CGFloat) {
+        let compact = panelWidth < 850
+        let padding: CGFloat = compact ? 14 : 26
+        let gap: CGFloat = compact ? 10 : 22
+        let remote = min(220, max(108, panelWidth * 0.17))
+        let side = max(0, (panelWidth - 2 * padding - 2 * gap - remote) / 2)
+        return (side, remote, gap, padding)
     }
 
     static func panelFrame(in visibleFrame: NSRect) -> NSRect {
@@ -701,28 +698,29 @@ struct KeymapOverlayView: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 850
+            let widths = KeymapOverlayLayout.centeredWidths(panelWidth: geometry.size.width)
             VStack(spacing: compact ? 12 : 18) {
                 header(compact: compact)
                 if session.pending != nil { pendingBar }
-                HStack(alignment: .top, spacing: compact ? 10 : 22) {
+                HStack(alignment: .top, spacing: widths.gap) {
                     mappingColumn(KeymapOverlayLayout.leftButtons)
-                        .frame(maxWidth: .infinity)
+                        .frame(width: widths.side)
                     VStack(spacing: 12) {
                         remoteBody.frame(maxHeight: .infinity)
                         Text("点击按键编辑")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(KeymapConsolePalette.secondary)
                     }
-                    .frame(width: min(220, max(108, geometry.size.width * 0.17)))
+                    .frame(width: widths.remote)
                     mappingColumn(KeymapOverlayLayout.rightButtons)
-                        .frame(maxWidth: .infinity)
+                        .frame(width: widths.side)
                 }
                 .frame(maxHeight: .infinity)
                 footer
             }
-            .padding(compact ? 14 : 26)
+            .padding(widths.padding)
         }
-        .font(.system(size: 18))
+        .font(.system(size: KeymapOverlayLayout.primaryFontSize))
         .controlSize(.large)
         .buttonStyle(KeymapConsoleButtonStyle())
         .tint(KeymapConsolePalette.green)
@@ -878,7 +876,7 @@ struct KeymapOverlayView: View {
                         .frame(width: 34, height: 34)
                         .background(selected ? KeymapConsolePalette.green : Color.white.opacity(0.12),
                                     in: RoundedRectangle(cornerRadius: 8))
-                    Text(button.displayName).font(.system(size: 20, weight: .semibold))
+                    Text(button.displayName).font(.system(size: KeymapOverlayLayout.cardTitleSize, weight: .semibold))
                     Spacer(minLength: 4)
                     Image(systemName: selected ? "chevron.up" : "pencil")
                         .font(.system(size: 16, weight: .medium))
