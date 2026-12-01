@@ -509,4 +509,10 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertFalse(session.voiceDraftDirty)
         }
     }
+
+    func testStatusColumnsDependOnlyOnAvailableWidth() {
+        XCTAssertEqual(KeymapOverlayLayout.statusColumnCount(availableWidth: 220), 1)
+        XCTAssertEqual(KeymapOverlayLayout.statusColumnCount(availableWidth: 780), 5)
+        XCTAssertEqual(KeymapOverlayLayout.statusColumnCount(availableWidth: 1400), 7)
+    }
 }

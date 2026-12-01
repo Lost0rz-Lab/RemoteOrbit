@@ -227,6 +227,10 @@ enum KeymapOverlayLayout {
         min(24, max(10, (remoteWidth - 160) * 0.14))
     }
 
+    static func statusColumnCount(availableWidth: CGFloat) -> Int {
+        max(1, min(7, Int(max(0, availableWidth) / 156)))
+    }
+
     static func remoteCenter(for button: RemoteButton) -> CGPoint {
         switch button {
         case .power: return CGPoint(x: 47, y: 40)
@@ -386,7 +390,7 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     func resolvePending(saveChanges: Bool) {
-        guard pending != nil else { return }
+        guard pending != nil, !voiceApplying else { return }
         if voiceEditing {
             if saveChanges { saveVoiceDraftForNavigation?() }
             else {
@@ -395,6 +399,12 @@ final class KeymapOverlaySession: ObservableObject {
             }
         } else if saveChanges { save() }
         else { discard() }
+    }
+
+    func reportVoiceNavigationError(_ text: String) {
+        guard pending != nil else { return }
+        feedback = .error
+        message = text
     }
 
     func completeVoiceNavigation() {
@@ -759,10 +769,12 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
     private func installClickMonitors() {
         removeClickMonitors()
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+        let monitoredPanel = panel
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self, weak monitoredPanel] _ in
             let location = NSEvent.mouseLocation
-            DispatchQueue.main.async { [weak self] in
-                self?.handleOutsideClick(at: location)
+            DispatchQueue.main.async { [weak self, weak monitoredPanel] in
+                guard let self, let monitoredPanel, self.panel === monitoredPanel else { return }
+                self.handleOutsideClick(at: location)
             }
         }
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
@@ -901,7 +913,7 @@ struct KeymapOverlayView: View {
                         }
                     }
                 }
-                footer
+                footer(availableWidth: geometry.size.width - widths.padding * 2)
             }
             .padding(.horizontal, widths.padding)
             .padding(.vertical, compact ? 14 : 22)
@@ -1079,6 +1091,7 @@ struct KeymapOverlayView: View {
         }
         .padding(10)
         .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+        .disabled(session.voiceApplying)
     }
 
     private var pendingActions: some View {
@@ -1218,8 +1231,18 @@ struct KeymapOverlayView: View {
                 }
                 if session.pending != nil {
                     Rectangle().fill(KeymapConsolePalette.background.opacity(0.78))
-                    pendingBar.frame(maxWidth: .infinity, alignment: .topLeading)
-                        .padding(8)
+                    VStack(alignment: .leading, spacing: 8) {
+                        pendingBar
+                        if session.voiceApplying {
+                            ProgressView("正在应用语音配置")
+                        }
+                        if let message = session.message {
+                            Text(message).font(.system(size: 14))
+                                .foregroundStyle(session.feedback == .error ? Color.red : KeymapConsolePalette.primary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(8)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1332,7 +1355,7 @@ struct KeymapOverlayView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var footer: some View {
+    private func footer(availableWidth: CGFloat) -> some View {
         VStack(spacing: 8) {
             Label(session.message ?? "点击空白处返回 · 点击窗口外关闭", systemImage: session.message == nil ? "info.circle" : session.feedback.symbol)
                 .font(.system(size: 14))
@@ -1340,7 +1363,7 @@ struct KeymapOverlayView: View {
                 .lineLimit(1)
                 .frame(height: 22)
                 .help(session.message ?? "")
-            KeymapRuntimeStatusBar(provider: session.runtimeStatuses)
+            KeymapRuntimeStatusBar(provider: session.runtimeStatuses, availableWidth: availableWidth)
         }
         .frame(maxWidth: .infinity)
     }
@@ -1698,12 +1721,16 @@ private struct KeymapVoiceEditor: View {
         guard let draft, let baseline else { return }
         guard baseline == voice.snapshot else {
             error = "语音快捷键配置已被其他入口修改，请取消后重新编辑。"
+            session.reportVoiceNavigationError(error ?? "")
             return
         }
         do {
             let proposed = try VoiceShortcutStore.replacingEntry(draft, in: baseline)
             apply(proposed, closeEditor: true)
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            self.error = error.localizedDescription
+            session.reportVoiceNavigationError(error.localizedDescription)
+        }
     }
 
     private func confirmDelete(_ entry: VoiceShortcutEntry) {
@@ -1745,6 +1772,7 @@ private struct KeymapVoiceEditor: View {
                 case .failed:
                     error = "语音快捷键应用或回读失败，未确认保存。"
                 }
+                if let error { session.reportVoiceNavigationError(error) }
             }
         }
     }
@@ -1753,6 +1781,7 @@ private struct KeymapVoiceEditor: View {
 
 private struct KeymapRuntimeStatusBar: View {
     let provider: () -> [KeymapRuntimeStatus]
+    let availableWidth: CGFloat
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -1762,14 +1791,10 @@ private struct KeymapRuntimeStatusBar: View {
                     Label("运行状态", systemImage: "waveform.path")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(KeymapConsolePalette.primary)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            ForEach(statuses) { status in chip(status) }
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 8)], spacing: 8) {
-                            ForEach(statuses) { status in chip(status) }
-                        }
+                    let count = KeymapOverlayLayout.statusColumnCount(availableWidth: availableWidth - 28)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8, alignment: .leading), count: count),
+                              alignment: .leading, spacing: 8) {
+                        ForEach(statuses) { status in chip(status) }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -1792,8 +1817,10 @@ private struct KeymapRuntimeStatusBar: View {
                 Text(status.title).font(.system(size: 14, weight: .semibold))
                 Text(status.detail).font(.system(size: 13))
                     .foregroundStyle(KeymapConsolePalette.secondary)
+                    .lineLimit(2)
             }
         }
+        .frame(height: 47, alignment: .topLeading)
         .foregroundStyle(KeymapConsolePalette.primary)
         .help(status.title + " · " + status.detail)
     }
