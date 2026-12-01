@@ -402,14 +402,34 @@ final class KeymapOverlayTests: XCTestCase {
         }
     }
 
-    func testMapWidthIsCappedAndEditorDoesNotChangeColumnGeometry() {
+    func testMapGrowsOnWideScreensWithoutStretchingCardsUnboundedly() {
         let normal = KeymapOverlayLayout.centeredWidths(panelWidth: 1120)
         let wide = KeymapOverlayLayout.centeredWidths(panelWidth: 1920)
-        XCTAssertEqual(normal.side, wide.side, accuracy: 0.01)
-        XCTAssertEqual(normal.remote, wide.remote, accuracy: 0.01)
-        XCTAssertEqual(normal.gap, wide.gap)
-        XCTAssertGreaterThan(wide.padding, normal.padding)
+        let ultra = KeymapOverlayLayout.centeredWidths(panelWidth: 2880)
+        XCTAssertGreaterThan(wide.remote, normal.remote)
+        XCTAssertGreaterThan(wide.side, normal.side)
+        XCTAssertGreaterThan(wide.gap, normal.gap)
+        XCTAssertGreaterThan(KeymapOverlayLayout.cardSpacing(remoteWidth: wide.remote),
+                             KeymapOverlayLayout.cardSpacing(remoteWidth: normal.remote))
+        XCTAssertLessThanOrEqual(ultra.side, KeymapOverlayLayout.maximumCardWidth)
+        XCTAssertLessThanOrEqual(ultra.remote, 300)
+        XCTAssertEqual(2880 - 2 * ultra.padding, KeymapOverlayLayout.maximumMapWidth - 48, accuracy: 0.01)
         XCTAssertLessThanOrEqual(KeymapOverlayLayout.editorWidth(sideWidth: wide.side, availableWidth: 1120), 480)
+    }
+
+    func testOrdinaryEditorFocusReleaseDoesNotHideOrReorderPanel() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/RemoteOrbit/KeyMapping/KeymapOverlay.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "private func endEditorKeyboardInput()"))
+        let end = try XCTUnwrap(source.range(of: "func yieldKeyboardForExternalInput()", range: start.upperBound..<source.endIndex))
+        let ordinary = source[start.upperBound..<end.lowerBound]
+        XCTAssertTrue(ordinary.contains("makeFirstResponder(nil)"))
+        XCTAssertFalse(ordinary.contains("orderOut("))
+        XCTAssertFalse(ordinary.contains("orderFrontRegardless("))
+        XCTAssertTrue(source.contains("session.releaseInputFocus = { [weak self] in self?.endEditorKeyboardInput() }"))
     }
 
     func testLeaderEndpointsUsePhysicalRemoteCoordinatesAtMultipleScales() {

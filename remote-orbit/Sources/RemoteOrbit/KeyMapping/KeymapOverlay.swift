@@ -202,20 +202,29 @@ enum KeymapOverlayLayout {
     // Move Up to the left column to balance six editable callouts per side.
     static let leftButtons: [RemoteButton] = [.up, .left, .down, .back, .home, .menu]
     static let rightButtons: [RemoteButton] = [.microphone, .ok, .right, .volumeUp, .volumeDown, .tv]
-    static let maximumMapWidth: CGFloat = 1120
+    static let maximumMapWidth: CGFloat = 1760
+    static let maximumCardWidth: CGFloat = 460
     static let remoteDesignSize = CGSize(width: 160, height: 420)
     static let primaryFontSize: CGFloat = 18
     static let cardTitleSize: CGFloat = 20
     static let secondaryFontSize: CGFloat = 14
 
     static func centeredWidths(panelWidth: CGFloat) -> (side: CGFloat, remote: CGFloat, gap: CGFloat, padding: CGFloat) {
-        let contentWidth = min(panelWidth, maximumMapWidth)
+        // Let the map grow on a large display without making the cards
+        // themselves into full-width strips. Spend surplus width on leaders.
+        let contentWidth = min(panelWidth, max(1120, min(maximumMapWidth, panelWidth * 0.82)))
         let compact = contentWidth < 850
         let padding = (compact ? CGFloat(14) : CGFloat(24)) + (panelWidth - contentWidth) / 2
-        let gap: CGFloat = compact ? 24 : 52
-        let remote = min(232, max(108, contentWidth * 0.205))
-        let side = max(0, (panelWidth - 2 * padding - 2 * gap - remote) / 2)
+        let minimumGap: CGFloat = compact ? 24 : 54
+        let remote = min(300, max(108, contentWidth * 0.22))
+        let innerWidth = panelWidth - 2 * padding
+        let side = min(maximumCardWidth, max(0, (innerWidth - 2 * minimumGap - remote) / 2))
+        let gap = max(minimumGap, (innerWidth - remote - 2 * side) / 2)
         return (side, remote, gap, padding)
+    }
+
+    static func cardSpacing(remoteWidth: CGFloat) -> CGFloat {
+        min(24, max(10, (remoteWidth - 160) * 0.14))
     }
 
     static func remoteCenter(for button: RemoteButton) -> CGPoint {
@@ -653,7 +662,7 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
             panel.makeKeyAndOrderFront(nil)
             return panel.isKeyWindow
         }
-        session.releaseInputFocus = { [weak self] in self?.releasePanelKeyboardFocus() }
+        session.releaseInputFocus = { [weak self] in self?.endEditorKeyboardInput() }
         session.hasInputFocus = { [weak panel] in
             guard let panel else { return false }
             return panel.isKeyWindow && panel.permitsKeyboardFocus()
@@ -685,16 +694,22 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
         session?.interruptRecording()
     }
 
-    /// External remote actions keep their original application routing.
-    /// Ordering out releases the nonactivating key lease; ordering front
-    /// does not acquire it again. The same session/draft remains intact.
-    func yieldKeyboardForExternalInput() {
-        session?.interruptRecording()
-        releasePanelKeyboardFocus()
+    /// Finishing a search, changing a mapping or saving is not an external
+    /// keyboard dispatch. End text editing without ordering the glass panel
+    /// off screen. AppKit may keep the nonactivating panel key until the user
+    /// clicks elsewhere or an actual remote action needs to return the lease.
+    private func endEditorKeyboardInput() {
+        guard let panel, panel.isKeyWindow else { return }
+        _ = panel.makeFirstResponder(nil)
     }
 
-    private func releasePanelKeyboardFocus() {
+    /// Only actual external keyboard/voice dispatch must surrender the
+    /// nonactivating panel's key lease. Keep the existing proven routing
+    /// fallback here; never use it on an ordinary edit/save/selection.
+    func yieldKeyboardForExternalInput() {
+        session?.interruptRecording()
         guard let panel, panel.isKeyWindow else { return }
+        endEditorKeyboardInput()
         panel.orderOut(nil)
         panel.orderFrontRegardless()
     }
@@ -753,14 +768,14 @@ struct KeymapOverlayView: View {
                 GeometryReader { viewport in
                     ScrollView {
                         HStack(alignment: .center, spacing: widths.gap) {
-                            mappingColumn(KeymapOverlayLayout.leftButtons)
+                            mappingColumn(KeymapOverlayLayout.leftButtons, spacing: KeymapOverlayLayout.cardSpacing(remoteWidth: widths.remote))
                                 .frame(width: widths.side)
                             remoteBody
                                 .frame(width: widths.remote, height: widths.remote * 420 / 160)
                                 .anchorPreference(key: KeymapMapAnchorPreference.self, value: .bounds) {
                                     [.remote: $0]
                                 }
-                            mappingColumn(KeymapOverlayLayout.rightButtons)
+                            mappingColumn(KeymapOverlayLayout.rightButtons, spacing: KeymapOverlayLayout.cardSpacing(remoteWidth: widths.remote))
                                 .frame(width: widths.side)
                         }
                         .overlayPreferenceValue(KeymapMapAnchorPreference.self) { anchors in
@@ -815,8 +830,8 @@ struct KeymapOverlayView: View {
         }
     }
 
-    private func mappingColumn(_ buttons: [RemoteButton]) -> some View {
-        VStack(spacing: 10) {
+    private func mappingColumn(_ buttons: [RemoteButton], spacing: CGFloat) -> some View {
+        VStack(spacing: spacing) {
             ForEach(buttons) { button in
                 mappingCard(button)
                     .anchorPreference(key: KeymapMapAnchorPreference.self, value: .bounds) {
