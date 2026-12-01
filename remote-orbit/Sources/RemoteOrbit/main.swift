@@ -6627,7 +6627,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bindVoiceShortcutPresentation()
         keymapOverlayController.show(store: mappingStore, permitsKeyboardFocus: { [weak self] in
             self?.keymapMayAcquireKeyboardFocus == true
-        })
+        }, runtimeStatuses: { [weak self] in self?.keymapRuntimeStatuses() ?? [] })
+    }
+
+    /// A read-only projection of the same runtime facts used by the status menu.
+    /// BLE standby is normal until voice transport is requested.
+    private func keymapRuntimeStatuses() -> [KeymapRuntimeStatus] {
+        let audio = AudioPipe.shared.isOutputReady
+        let monitoring = HIDMonitor.isInputMonitoringGranted
+        let accessibility = KeyInjector.isAccessibilityTrusted
+        let secure = isSecureEventInputActive()
+        let voiceLocked = voiceTriggerRuntimeLocked || voiceShortcutReadOnlyReason != nil
+        return [
+            .init(id: "hid", title: "遥控器 HID", detail: hidConnected ? "已连接" : "未连接",
+                  level: hidConnected ? .ready : .problem),
+            .init(id: "ble", title: "语音 BLE", detail: remoteStreaming ? "传输中" : (bleConnected ? "已连接" : (hidConnected ? "待唤起" : "未连接")),
+                  level: remoteStreaming || bleConnected ? .ready : (hidConnected ? .standby : .problem)),
+            .init(id: "audio", title: "音频设备", detail: audio ? "已就绪" : "未就绪",
+                  level: audio ? .ready : .problem),
+            .init(id: "monitor", title: "输入监控", detail: monitoring ? "已授权" : "需授权",
+                  level: monitoring ? .ready : .problem),
+            .init(id: "accessibility", title: "辅助功能", detail: accessibility ? "已授权" : "需授权",
+                  level: accessibility ? .ready : .problem),
+            .init(id: "secure", title: "安全输入", detail: secure ? "激活 · 普通按键受限" : "未激活",
+                  level: secure ? .warning : .ready),
+            .init(id: "voice", title: "语音配置", detail: voiceLocked ? "运行时锁定" : (voiceTriggerReconfigurationInProgress ? "切换中" : "可配置"),
+                  level: voiceLocked ? .problem : (voiceTriggerReconfigurationInProgress ? .standby : .ready))
+        ]
     }
 
     @objc private func openKeymapConsole() {

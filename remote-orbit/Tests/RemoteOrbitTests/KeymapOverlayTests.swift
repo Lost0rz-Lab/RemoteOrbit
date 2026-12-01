@@ -453,4 +453,60 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertNil(session.draft)
         }
     }
+
+    func testClickAwayClosesCleanEditorAndPromptsForDirtyDraft() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            var closed = false
+            session.onClose = { closed = true }
+            session.request(.select(.ok))
+            session.dismissFromClick(outsidePanel: false)
+            XCTAssertNil(session.selection)
+            XCTAssertFalse(closed)
+            session.request(.select(.ok))
+            session.setBinding(.preset(.copy), for: .single)
+            session.dismissFromClick(outsidePanel: false)
+            XCTAssertEqual(session.pending, .overview)
+            session.dismissFromClick(outsidePanel: true)
+            XCTAssertEqual(session.pending, .overview)
+            session.resolvePending(saveChanges: false)
+            XCTAssertNil(session.selection)
+            session.dismissFromClick(outsidePanel: true)
+            XCTAssertTrue(closed)
+        }
+    }
+
+    func testOutsideClickPreservesDirtyDraftAndCanSaveBeforeClosing() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            var closed = false
+            session.onClose = { closed = true }
+            session.request(.select(.ok))
+            session.setBinding(.preset(.paste), for: .single)
+            session.dismissFromClick(outsidePanel: true)
+            XCTAssertEqual(session.pending, .close)
+            XCTAssertFalse(closed)
+            session.resolvePending(saveChanges: true)
+            XCTAssertTrue(closed)
+            XCTAssertEqual(store.binding(for: .ok), .preset(.paste))
+        }
+    }
+
+    func testVoiceDraftClickAwayUsesSameConfirmationBoundary() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.microphone))
+            session.voiceEditing = true
+            session.voiceDraftDirty = true
+            var discarded = false
+            session.discardVoiceDraftForNavigation = { discarded = true }
+            session.dismissFromClick(outsidePanel: false)
+            XCTAssertEqual(session.pending, .overview)
+            XCTAssertFalse(discarded)
+            session.resolvePending(saveChanges: false)
+            XCTAssertTrue(discarded)
+            XCTAssertNil(session.selection)
+            XCTAssertFalse(session.voiceDraftDirty)
+        }
+    }
 }
