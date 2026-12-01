@@ -23,7 +23,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=no)"
-          ./remote-orbit/package-app.sh
+          # QA uses the configuration exercised by the successful SwiftPM tests.
+          # Swift 6.3.3 release CopyPropagation crashed in the prior run.
+          # Copy the canonical packager beside itself; tracked source stays clean.
+          sed 's/-c release/-c debug/g' remote-orbit/package-app.sh > remote-orbit/.qa-package-app.sh
+          test "$(grep -c -- '-c debug' remote-orbit/.qa-package-app.sh)" -eq 4
+          /bin/zsh remote-orbit/.qa-package-app.sh
+          rm remote-orbit/.qa-package-app.sh
+          test -z "$(git status --porcelain --untracked-files=no)"
           APP="$PWD/remote-orbit/dist/RemoteOrbit.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
           test "$(/usr/libexec/PlistBuddy -c 'Print :RemoteOrbitDiagnosticSourceHead' "$APP/Contents/Info.plist")" = "$EXPECTED_HEAD"
@@ -32,14 +39,14 @@ jobs:
           [[ "$ARCHS" == 'arm64 x86_64' || "$ARCHS" == 'x86_64 arm64' ]]
           mkdir -p "$RUNNER_TEMP/remoteorbit-qa"
           OUT="$RUNNER_TEMP/remoteorbit-qa"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/RemoteOrbit-PR66-f61c5d8.app.zip"
-          printf 'Source: %s\nArchitectures: %s\nBundle: com.lost0rz.RemoteOrbit\nSigning: ad-hoc; not notarized\nPurpose: local QA only; no driver installation\n' "$EXPECTED_HEAD" "$ARCHS" > "$OUT/BUILD-INFO.txt"
-          (cd "$OUT"; shasum -a 256 RemoteOrbit-PR66-f61c5d8.app.zip > SHA256SUMS)
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/RemoteOrbit-PR66-f61c5d8-debug.app.zip"
+          printf 'Source: %s\nArchitectures: %s\nBundle: com.lost0rz.RemoteOrbit\nConfiguration: Debug (Swift 6.3.3 release optimizer crash)\nSigning: ad-hoc; not notarized\nPurpose: local QA only; no driver installation\n' "$EXPECTED_HEAD" "$ARCHS" > "$OUT/BUILD-INFO.txt"
+          (cd "$OUT"; shasum -a 256 RemoteOrbit-PR66-f61c5d8-debug.app.zip > SHA256SUMS)
           cat "$OUT/BUILD-INFO.txt" "$OUT/SHA256SUMS"
       - name: Upload QA candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: RemoteOrbit-PR66-f61c5d8-QA
+          name: RemoteOrbit-PR66-f61c5d8-QA-Debug
           path: ${{ runner.temp }}/remoteorbit-qa/
           if-no-files-found: error
           retention-days: 7
