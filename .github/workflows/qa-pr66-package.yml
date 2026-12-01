@@ -1,0 +1,46 @@
+name: RemoteOrbit PR66 QA package
+on:
+  push:
+    branches: ['qa/pr66-keymap-f61c5d8']
+permissions:
+  contents: read
+jobs:
+  package:
+    name: Build exact PR66 macOS candidate
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout audited source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f61c5d8df9d0f321ca3b08ef0258c85dea49b864
+          persist-credentials: false
+      - name: Build and verify app without installation
+        shell: bash
+        env:
+          EXPECTED_HEAD: f61c5d8df9d0f321ca3b08ef0258c85dea49b864
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          ./remote-orbit/package-app.sh
+          APP="$PWD/remote-orbit/dist/RemoteOrbit.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :RemoteOrbitDiagnosticSourceHead' "$APP/Contents/Info.plist")" = "$EXPECTED_HEAD"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = com.lost0rz.RemoteOrbit
+          ARCHS="$(lipo -archs "$APP/Contents/MacOS/RemoteOrbit")"
+          [[ "$ARCHS" == 'arm64 x86_64' || "$ARCHS" == 'x86_64 arm64' ]]
+          mkdir -p "$RUNNER_TEMP/remoteorbit-qa"
+          OUT="$RUNNER_TEMP/remoteorbit-qa"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/RemoteOrbit-PR66-f61c5d8.app.zip"
+          printf 'Source: %s\nArchitectures: %s\nBundle: com.lost0rz.RemoteOrbit\nSigning: ad-hoc; not notarized\nPurpose: local QA only; no driver installation\n' "$EXPECTED_HEAD" "$ARCHS" > "$OUT/BUILD-INFO.txt"
+          (cd "$OUT"; shasum -a 256 RemoteOrbit-PR66-f61c5d8.app.zip > SHA256SUMS)
+          cat "$OUT/BUILD-INFO.txt" "$OUT/SHA256SUMS"
+      - name: Upload QA candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: RemoteOrbit-PR66-f61c5d8-QA
+          path: ${{ runner.temp }}/remoteorbit-qa/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
