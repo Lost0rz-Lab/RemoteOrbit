@@ -351,4 +351,30 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertEqual(released, 4)
         }
     }
+
+    func testCenteredLayoutCoversEveryRemoteButtonExactlyOnce() {
+        let combined = KeymapOverlayLayout.leftButtons + KeymapOverlayLayout.rightButtons
+        XCTAssertEqual(combined.count, RemoteButton.allCases.count)
+        XCTAssertEqual(Set(combined), Set(RemoteButton.allCases))
+        XCTAssertTrue(KeymapOverlayLayout.rightButtons.contains(.microphone))
+    }
+
+    func testCreateApplicationCopiesGlobalGesturesAndChangesScopeOnlyAfterExplicitRequest() throws {
+        try withSessionStore { store, route in
+            let bundleID = try XCTUnwrap(route.bundleIdentifier)
+            store.setBinding(.preset(.copy), for: .ok)
+            store.setGestureProfile(ButtonGestureProfile(doubleTap: .preset(.paste), doubleTapEnabled: true), for: .ok)
+            let session = KeymapOverlaySession(store: store, route: route)
+            XCTAssertEqual(session.scope, .global)
+            XCTAssertNil(store.activeTemplate(for: bundleID))
+            session.request(.createApplication)
+            let created = try XCTUnwrap(store.activeTemplate(for: bundleID))
+            XCTAssertEqual(session.scope, .app(bundleID: bundleID, templateID: created.id))
+            XCTAssertEqual(store.binding(for: .ok, templateID: created.id), .preset(.copy))
+            XCTAssertEqual(store.gestureProfile(for: .ok, templateID: created.id).doubleTap, .preset(.paste))
+            session.request(.scope(.global))
+            session.request(.scope(session.initialScope))
+            XCTAssertEqual(store.templates(for: bundleID).count, 1)
+        }
+    }
 }

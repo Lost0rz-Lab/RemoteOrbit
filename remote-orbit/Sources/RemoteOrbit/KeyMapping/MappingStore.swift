@@ -891,6 +891,38 @@ final class MappingStore: ObservableObject {
         userDefaults.set(data, forKey: Self.storageKey)
     }
 
+    /// Explicit creation from the captured foreground app. Clone both
+    /// single mappings and advanced gestures without overwriting templates.
+    func createContextualTemplate(bundleID: String, appName: String) throws -> UUID {
+        guard hasLoaded, !isLoading, !isBatchingMutations, configurationWarning == nil,
+              !bundleID.isEmpty else { throw MappingEditError.unavailableConfiguration }
+        if let active = activeTemplate(for: bundleID) { return active.id }
+        var configuration = currentConfiguration()
+        let id: UUID
+        if let existing = configuration.appTemplates.first(where: { $0.appBundleIdentifier == bundleID }) {
+            id = existing.id
+        } else {
+            let template = AppMappingTemplate(
+                appBundleIdentifier: bundleID, appName: appName,
+                templateName: "默认模板", bindings: bindings,
+                gestureProfiles: globalGestureProfiles.isEmpty ? nil : globalGestureProfiles
+            )
+            configuration.appTemplates.append(template)
+            id = template.id
+        }
+        configuration.activeTemplateIDs[bundleID] = id
+        let data = try encodeConfiguration(configuration)
+        try FileManager.default.createDirectory(at: configurationFileURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try data.write(to: configurationFileURL, options: .atomic)
+        isBatchingMutations = true
+        defer { isBatchingMutations = false }
+        appTemplates = configuration.appTemplates
+        activeTemplateIDs = configuration.activeTemplateIDs
+        userDefaults.set(data, forKey: Self.storageKey)
+        return id
+    }
+
     // MARK: - App 模板修改
 
     /// 新建模板。第一个模板自动成为该 App 的激活模板，后续模板需要手动激活。
