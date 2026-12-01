@@ -6427,6 +6427,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if case let .shortcut(_, trigger) = binding, trigger != .repeatWhileHeld {
                 return
             }
+            if self.handleContextualAction(binding, button: button, gesture: "按住重复", holdBound: true) {
+                return
+            }
             self.keymapOverlayController.yieldKeyboardForExternalInput()
             let sent = KeyInjector.send(
                 binding,

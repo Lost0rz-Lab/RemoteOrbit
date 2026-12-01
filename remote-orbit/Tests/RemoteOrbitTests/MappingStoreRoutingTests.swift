@@ -422,4 +422,34 @@ final class MappingStoreRoutingTests: XCTestCase {
             XCTAssertEqual(store.binding(for: .ok), .preset(.returnKey))
         }
     }
+
+    func testSettingsEditingUnpinnedGestureDoesNotOverwriteHiddenTemplateGesture() throws {
+        try withEditStore { store, file, defaults in
+            let bundleID = "com.example.HiddenGesture"
+            let id = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "A")
+            let original = ButtonGestureProfile(
+                doubleTap: .preset(.copy), longPress: .preset(.deleteBackward),
+                longPressBehavior: .repeatWhileHeld, doubleTapEnabled: true, longPressEnabled: true
+            )
+            store.setGestureProfile(original, for: .ok, templateID: id)
+            store.setGestureProfile(ButtonGestureProfile(longPress: .preset(.paste),
+                longPressBehavior: .triggerOnce, longPressEnabled: true), for: .ok)
+            store.setGlobalPinning(true, for: .ok, slot: .longPress)
+
+            var effective = store.gestureProfile(for: .ok, appBundleIdentifier: bundleID)
+            XCTAssertEqual(effective.longPress, .preset(.paste))
+            effective.doubleTap = .preset(.paste)
+            store.setEditableGestureProfileForSettings(effective, for: .ok, templateID: id)
+            XCTAssertEqual(store.gestureProfile(for: .ok, templateID: id).longPress, original.longPress)
+            XCTAssertEqual(store.gestureProfile(for: .ok, templateID: id).longPressBehavior, original.longPressBehavior)
+            store.setGlobalPinning(false, for: .ok, slot: .longPress)
+
+            let reloaded = MappingStore(configurationFileURL: file, userDefaults: defaults)
+            let restored = reloaded.gestureProfile(for: .ok, appBundleIdentifier: bundleID)
+            XCTAssertEqual(restored.doubleTap, .preset(.paste))
+            XCTAssertEqual(restored.longPress, original.longPress)
+            XCTAssertEqual(restored.longPressBehavior, original.longPressBehavior)
+            XCTAssertEqual(restored.longPressEnabled, original.longPressEnabled)
+        }
+    }
 }

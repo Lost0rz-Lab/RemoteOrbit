@@ -277,4 +277,54 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertEqual(store.binding(for: .ok), .preset(.copy))
         }
     }
+
+    func testResponsiveOverviewUsesMoreColumnsOnLargerDisplays() {
+        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 800), 2)
+        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 1024), 3)
+        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 1536), 4)
+    }
+
+    func testScopeSwitchProjectsTheSelectedScopeInsteadOfFrozenInitialScope() throws {
+        try withSessionStore { store, route in
+            let bundleID = try XCTUnwrap(route.bundleIdentifier)
+            let id = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "Scope")
+            store.setBinding(.preset(.copy), for: .ok)
+            store.setBinding(.preset(.paste), for: .ok, templateID: id)
+            let session = KeymapOverlaySession(store: store, route: route)
+            func action() -> String? {
+                KeymapPresentation.resolve(store: store, route: route, scope: session.scope)
+                    .buttons.first { $0.button == .ok }?.lines.first?.action
+            }
+            XCTAssertEqual(action(), ButtonBinding.preset(.paste).hudDisplayName)
+            session.request(.scope(.global))
+            XCTAssertEqual(action(), ButtonBinding.preset(.copy).hudDisplayName)
+            session.request(.scope(session.initialScope))
+            XCTAssertEqual(action(), ButtonBinding.preset(.paste).hudDisplayName)
+        }
+    }
+
+    func testFocusDenialPreventsRecordingAndInterruptionRejectsOldCallbacks() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.ok))
+            session.setBinding(.preset(.copy), for: .single)
+            session.acquireInputFocus = { false }
+            session.startRecording(.doubleTap)
+            XCTAssertNil(session.recording)
+            session.acquireInputFocus = { true }
+            session.hasInputFocus = { true }
+            session.startRecording(.doubleTap)
+            let request = try XCTUnwrap(session.recording)
+            XCTAssertTrue(session.canStartRecording(request))
+            session.hasInputFocus = { false }
+            XCTAssertFalse(session.canStartRecording(request))
+            session.interruptRecording()
+            XCTAssertNil(session.recording)
+            session.finishRecording(request, binding: .preset(.paste))
+            XCTAssertEqual(session.draft?.binding, .preset(.copy))
+            XCTAssertEqual(session.draft?.profile, session.draft?.original.profile)
+            XCTAssertTrue(session.draft?.isDirty == true)
+            XCTAssertNotEqual(store.binding(for: .ok), .preset(.copy))
+        }
+    }
 }

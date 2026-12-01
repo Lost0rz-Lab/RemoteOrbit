@@ -345,8 +345,10 @@ final class KeymapOverlaySession: ObservableObject {
 
     func interruptRecording() {
         guard let request = recording else { return }
-        ShortcutCaptureMonitor.interruptInlineCapture(sessionID: request.id)
+        // Invalidate the request before monitor teardown: onStopped can
+        // synchronously complete a pending clear/cancel callback.
         recording = nil
+        ShortcutCaptureMonitor.interruptInlineCapture(sessionID: request.id)
         message = "已取消录制，未保存的映射仍保留。"
     }
 
@@ -628,7 +630,7 @@ struct KeymapOverlayView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("快捷映射控制台").font(.title2.weight(.semibold))
                 Text(session.scope == .global
-                     ? "通用映射 · 原始配置（应用模板可覆盖）"
+                     ? "\(presentation.appName) · 通用映射（应用模板可覆盖）"
                      : "\(presentation.appName) · \(presentation.scopeName) · 生效映射")
                     .font(.body)
                     .foregroundStyle(.secondary)
@@ -693,6 +695,7 @@ struct KeymapOverlayView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(2)
                 }
+                .id(button)
                 if let message = session.message {
                     Text(message).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
