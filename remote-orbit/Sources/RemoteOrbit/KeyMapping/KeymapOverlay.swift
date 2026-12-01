@@ -1160,43 +1160,6 @@ private struct KeymapInlineEditor: View {
                     }
                 }
                 if choosingSlot == slot {
-                            choosingSlot = nil
-                            session.releaseInputFocus()
-                        } else if session.requestInputFocus() {
-                            choosingSlot = slot
-                            search = ""
-                        }
-                    }
-                    Button("录制快捷键") {
-                        choosingSlot = nil
-                        session.startRecording(slot)
-                    }
-                    Button("清除") { session.setBinding(nil, for: slot) }
-                }
-                .controlSize(.large)
-                .disabled(session.pending != nil)
-                if slot == .single, let binding, case .shortcut = binding, !session.effectiveProfile(draft).usesAdvancedGestures {
-                    Picker("触发方式", selection: Binding(
-                        get: { session.draft?.binding.shortcutTriggerMode ?? .single },
-                        set: { session.setSingleTrigger($0) }
-                    )) {
-                        ForEach(ShortcutTriggerMode.allCases) { mode in
-                            Text(mode.shortLabel).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                if slot == .longPress, enabled(slot, draft: draft) {
-                    Picker("长按行为", selection: Binding(
-                        get: { session.draft?.profile.longPressBehavior ?? .triggerOnce },
-                        set: { session.setLongBehavior($0) }
-                    )) {
-                        Text("触发一次").tag(ButtonLongPressBehavior.triggerOnce)
-                        Text("按住重复").tag(ButtonLongPressBehavior.repeatWhileHeld)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                if choosingSlot == slot {
                     actionList(slot)
                 }
             }
@@ -1229,8 +1192,16 @@ private struct KeymapInlineEditor: View {
 
     private func actionList(_ slot: GlobalMappingSlot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("搜索功能", text: $search)
-                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                TextField("搜索功能", text: $search)
+                    .font(.system(size: 18))
+                    .textFieldStyle(.plain)
+            }
+            .padding(10)
+            .foregroundStyle(KeymapConsolePalette.primary)
+            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KeymapConsolePalette.green.opacity(0.6)))
             ScrollView {
                 VStack(alignment: .leading, spacing: 7) {
                     ForEach(MappingEditPolicy.actionCategories(for: session.scope.bundleID)) { category in
