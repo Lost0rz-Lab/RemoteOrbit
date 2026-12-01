@@ -1,6 +1,6 @@
 # Interactive Keymap Overlay — implementation plan
 
-Status: AUDIT_COMPLETE / IMPLEMENTATION_PENDING
+Status: IMPLEMENTED_SOURCE / VERIFICATION_PENDING
 Baseline: `0ba92ed7acda1ee1eb35a4ecd734e23180a18c11`
 Scope: D4 mapping policy and D5 product surface. One feature PR; no release or installation in this PR.
 
@@ -69,3 +69,9 @@ Update docs/DOMAIN_MAP.md and README product entry as appropriate. Check CI cata
 | Existing microphone short/long, normal shortcuts, BLE/HID reconnect | No changed voice or driver semantics; no stuck presses. |
 
 Remote evidence: two review passes (feature/contract and regression/negative paths), actual governed Ready CI, no merge before applicable checks. Draft status is not a product test pass. Real macOS panel rendering, input capture permissions/focus, remote physical gestures and voice continuity require separate real-device verification; do not install or change TCC, driver, LaunchAgent or production process via CI. Record actual outcomes and unresolved checks; current plan is source audit only, no build or hardware tests run.
+
+## Implementation checkpoint
+
+- WP01: adaptive centered panel and deliberate invocation/release lifecycle implemented; fixed-coordinate callouts replaced by responsive cards and matching selected-button highlighting. Disabled gestures use a compact combined status line in overview to reduce vertical density; full controls remain in the inline editor.
+- WP02: scoped edit snapshots/drafts, transactional canonical-file writes, frozen app/template, per-slot pin guards, action catalog shared with Settings, inline recorder reuse and unique capture ownership implemented. Overlay changes remain staged until Save; existing Settings retains its auto-save behavior. No Settings navigation or independent editor windows from overlay.
+- WP03: behavioral source tests added to existing KeymapOverlayTests and MappingStoreRoutingTests, so existing settings-focused and hid-focused capability paths already include them. Existing shortcuts-focused covers the changed shared capture source. No CI catalog or runner changes. Compilation, CI execution and real-device acceptance still pending; source review is not a PASS for those checks.

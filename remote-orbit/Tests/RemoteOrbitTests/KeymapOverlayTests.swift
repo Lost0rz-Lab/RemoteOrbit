@@ -142,4 +142,110 @@ final class KeymapOverlayTests: XCTestCase {
         gate.reset()
         XCTAssertTrue(gate.accept(.tv, isHeld: true))
     }
+
+    private func withSessionStore(_ body: (MappingStore, ApplicationRouteSnapshot) throws -> Void) throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RemoteOrbitOverlay-\(UUID().uuidString)", isDirectory: true)
+        let suite = "RemoteOrbitOverlay.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = MappingStore(configurationFileURL: root.appendingPathComponent("mapping.json"),
+                                 userDefaults: defaults)
+        let route = ApplicationRouteSnapshot(bundleIdentifier: "com.example.OverlayTarget",
+                                             source: "frontmost", focusedBundleIdentifier: nil,
+                                             frontmostBundleIdentifier: "com.example.OverlayTarget",
+                                             cachedBundleIdentifier: nil)
+        try body(store, route)
+    }
+
+    func testSessionDirtySelectionAndCloseDoNotSilentlyDiscard() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            var didClose = false
+            session.onClose = { didClose = true }
+            session.request(.select(.ok))
+            let original = try XCTUnwrap(session.draft?.binding)
+            session.setBinding(.preset(.copy), for: .single)
+            session.request(.select(.back))
+            XCTAssertEqual(session.selection, .ok)
+            XCTAssertEqual(session.pending, .select(.back))
+            XCTAssertEqual(store.binding(for: .ok), original)
+            session.pending = nil
+            session.request(.close)
+            XCTAssertFalse(didClose)
+            XCTAssertEqual(session.pending, .close)
+            session.discard()
+            XCTAssertTrue(didClose)
+            XCTAssertEqual(store.binding(for: .ok), original)
+        }
+    }
+
+    func testSessionSaveAndSwitchCommitsOnlySelectedButton() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            let backBefore = store.binding(for: .back)
+            session.request(.select(.ok))
+            session.setBinding(.preset(.copy), for: .single)
+            session.request(.select(.back))
+            session.save()
+            XCTAssertEqual(session.selection, .back)
+            XCTAssertNil(session.pending)
+            XCTAssertEqual(store.binding(for: .ok), .preset(.copy))
+            XCTAssertEqual(store.binding(for: .back), backBefore)
+        }
+    }
+
+    func testSessionFreezesTemplateAndRefusesToRerouteAfterChange() throws {
+        try withSessionStore { store, route in
+            let bundleID = try XCTUnwrap(route.bundleIdentifier)
+            let first = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "First")
+            let session = KeymapOverlaySession(store: store, route: route)
+            XCTAssertEqual(session.initialScope, .app(bundleID: bundleID, templateID: first))
+            session.request(.select(.ok))
+            session.setBinding(.preset(.copy), for: .single)
+            let second = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "Second")
+            store.setActiveTemplate(second)
+            session.save()
+            XCTAssertTrue(session.draft?.isDirty == true)
+            XCTAssertNotNil(session.message)
+            XCTAssertEqual(store.activeTemplate(for: bundleID)?.id, second)
+            XCTAssertNotEqual(store.binding(for: .ok, templateID: second), .preset(.copy))
+            XCTAssertTrue(KeymapPresentation.resolve(store: store, route: route, scope: session.initialScope).buttons.allSatisfy { $0.lines.isEmpty })
+        }
+    }
+
+    func testSessionRecordingIdentityRejectsLateCallbacksAndBlocksNavigation() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.ok))
+            session.startRecording(.single)
+            let old = try XCTUnwrap(session.recording)
+            session.request(.select(.back))
+            XCTAssertEqual(session.selection, .ok)
+            session.cancelRecording(old)
+            session.startRecording(.single)
+            let next = try XCTUnwrap(session.recording)
+            XCTAssertNotEqual(old.id, next.id)
+            session.finishRecording(old, binding: .preset(.copy))
+            XCTAssertEqual(session.recording, next)
+            XCTAssertFalse(session.draft?.isDirty == true)
+            session.finishRecording(next, binding: .preset(.paste))
+            XCTAssertNil(session.recording)
+            XCTAssertEqual(session.draft?.binding, .preset(.paste))
+            XCTAssertNotEqual(store.binding(for: .ok), .preset(.paste))
+        }
+    }
+
+    func testSessionMicrophoneHasNoEditableDraftOrRecorder() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.microphone))
+            session.startRecording(.single)
+            XCTAssertNil(session.draft)
+            XCTAssertNil(session.recording)
+        }
+    }
 }

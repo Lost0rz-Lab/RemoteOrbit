@@ -142,7 +142,7 @@ Persistent session, dual Receiver / Receiver B, local-microphone voice-button ca
 - `LaunchAtLogin.swift`
 - `KeyMapping/SettingsView.swift`
 - `KeyMapping/SettingsWindow.swift`
-- `KeyMapping/KeymapOverlay.swift`
+- `KeyMapping/KeymapOverlay.swift` — centered interactive mapping console, frozen target session, inline editor and recording host (uses the shared mapping store and recorder; not a separate config authority).
 
 **Focused verification routes**
 

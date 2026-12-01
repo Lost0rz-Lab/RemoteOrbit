@@ -760,9 +760,17 @@ final class MappingStore: ObservableObject {
               (!longChanged || original.canEdit(.longPress)) else {
             throw MappingEditError.protectedSlot
         }
-        guard (!singleChanged || MappingEditPolicy.permits(draft.binding, in: original.scope)),
-              (!doubleChanged || MappingEditPolicy.permits(draft.profile.doubleTap, in: original.scope)),
-              (!longChanged || MappingEditPolicy.permits(draft.profile.longPress, in: original.scope)) else {
+        guard (!singleChanged || MappingEditPolicy.permits(draft.binding, in: original.scope)) else {
+            throw MappingEditError.invalidAction
+        }
+        if doubleChanged,
+           (draft.profile.doubleTap != original.profile.doubleTap || draft.profile.doubleTapEnabled),
+           !MappingEditPolicy.permits(draft.profile.doubleTap, in: original.scope) {
+            throw MappingEditError.invalidAction
+        }
+        if longChanged,
+           (draft.profile.longPress != original.profile.longPress || draft.profile.longPressEnabled),
+           !MappingEditPolicy.permits(draft.profile.longPress, in: original.scope) {
             throw MappingEditError.invalidAction
         }
         if doubleChanged && draft.profile.doubleTapEnabled &&
@@ -783,20 +791,26 @@ final class MappingStore: ObservableObject {
         }
 
         var configuration = currentConfiguration()
+        let writeSingle = candidateBinding != original.binding
+        let writeProfile = doubleChanged || longChanged
         switch original.scope {
         case .global:
-            configuration.globalBindings[button] = candidateBinding
-            var profiles = configuration.globalGestureProfiles ?? [:]
-            profiles[button] = draft.profile == .disabled ? nil : draft.profile
-            configuration.globalGestureProfiles = profiles.isEmpty ? nil : profiles
+            if writeSingle { configuration.globalBindings[button] = candidateBinding }
+            if writeProfile {
+                var profiles = configuration.globalGestureProfiles ?? [:]
+                profiles[button] = draft.profile == .disabled ? nil : draft.profile
+                configuration.globalGestureProfiles = profiles.isEmpty ? nil : profiles
+            }
         case let .app(_, id):
             guard let index = configuration.appTemplates.firstIndex(where: { $0.id == id }) else {
                 throw MappingEditError.staleTarget
             }
-            configuration.appTemplates[index].bindings[button] = candidateBinding
-            var profiles = configuration.appTemplates[index].gestureProfiles ?? [:]
-            profiles[button] = draft.profile == .disabled ? nil : draft.profile
-            configuration.appTemplates[index].gestureProfiles = profiles.isEmpty ? nil : profiles
+            if writeSingle { configuration.appTemplates[index].bindings[button] = candidateBinding }
+            if writeProfile {
+                var profiles = configuration.appTemplates[index].gestureProfiles ?? [:]
+                profiles[button] = draft.profile == .disabled ? nil : draft.profile
+                configuration.appTemplates[index].gestureProfiles = profiles.isEmpty ? nil : profiles
+            }
         }
         let data = try encodeConfiguration(configuration)
         try FileManager.default.createDirectory(at: configurationFileURL.deletingLastPathComponent(),

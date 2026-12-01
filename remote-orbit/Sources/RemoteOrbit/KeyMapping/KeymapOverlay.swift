@@ -211,6 +211,13 @@ enum KeymapEditorTransition: Equatable {
     case scope(MappingEditScope)
 }
 
+struct KeymapRecordingRequest: Equatable, Identifiable {
+    let id = UUID()
+    let button: RemoteButton
+    let scope: MappingEditScope
+    let slot: GlobalMappingSlot
+}
+
 /// Transient editing state for one panel. It never owns persisted mappings.
 final class KeymapOverlaySession: ObservableObject {
     let route: ApplicationRouteSnapshot
@@ -219,7 +226,7 @@ final class KeymapOverlaySession: ObservableObject {
     @Published var scope: MappingEditScope
     @Published var draft: MappingButtonDraft?
     @Published var pending: KeymapEditorTransition?
-    @Published var recording: GlobalMappingSlot?
+    @Published private(set) var recording: KeymapRecordingRequest?
     @Published var message: String?
     private let store: MappingStore
     var onClose: () -> Void = {}
@@ -304,6 +311,24 @@ final class KeymapOverlaySession: ObservableObject {
         guard let draft, recording == nil else { return }
         self.draft = store.resetButtonDraft(draft)
         message = nil
+    }
+
+    func startRecording(_ slot: GlobalMappingSlot) {
+        guard recording == nil, pending == nil, let draft,
+              draft.original.canEdit(slot) else { return }
+        recording = KeymapRecordingRequest(button: draft.original.button, scope: scope, slot: slot)
+        message = nil
+    }
+
+    func cancelRecording(_ request: KeymapRecordingRequest) {
+        guard recording == request else { return }
+        recording = nil
+    }
+
+    func finishRecording(_ request: KeymapRecordingRequest, binding: ButtonBinding?) {
+        guard recording == request, selection == request.button, scope == request.scope else { return }
+        setBinding(binding, for: request.slot)
+        recording = nil
     }
 
     func setBinding(_ value: ButtonBinding?, for slot: GlobalMappingSlot) {
@@ -622,11 +647,11 @@ struct KeymapOverlayView: View {
 
     private func mappingCard(_ button: RemoteButton) -> some View {
         let resolved = presentation.buttons.first(where: { $0.button == button })?.lines ?? []
-        let lines: [KeymapActionLine] = button == .microphone ? resolved : (
-            resolved.isEmpty ? [KeymapActionLine(id: "\(button.rawValue)-stale", gesture: "", action: "模板已变更")] :
-            resolved + ["双击", "长按"].filter { gesture in !resolved.contains { $0.gesture.hasPrefix(gesture) } }
-                .map { KeymapActionLine(id: "\(button.rawValue)-\($0)-disabled", gesture: $0, action: "未启用") }
-        )
+        let lines = resolved.isEmpty
+            ? [KeymapActionLine(id: "\(button.rawValue)-stale", gesture: "", action: "模板已变更")]
+            : resolved
+        let disabledGestures = button == .microphone || resolved.isEmpty ? [] :
+            ["双击", "长按"].filter { gesture in !resolved.contains { $0.gesture.hasPrefix(gesture) } }
         let selected = selectedButton == button
         return Button {
             session.request(.select(button))
@@ -646,8 +671,13 @@ struct KeymapOverlayView: View {
                         Spacer(minLength: 0)
                     }
                 }
+                if !disabledGestures.isEmpty {
+                    Text("\(disabledGestures.joined(separator: " / ")) 未启用")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .padding(12)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -770,7 +800,8 @@ private struct KeymapInlineEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let draft = session.draft {
-                if let slot = session.recording {
+                if let request = session.recording {
+                    let slot = request.slot
                     ShortcutRecorderSheet(
                         button: button,
                         title: "录制\(slot.displayName)快捷键",
@@ -778,19 +809,13 @@ private struct KeymapInlineEditor: View {
                         clearButtonTitle: "清除",
                         initialTriggerMode: slot == .single ? (draft.binding.shortcutTriggerMode ?? .single) : .single,
                         inline: true,
-                        onCancel: { session.recording = nil },
-                        onClear: {
-                            guard session.recording == slot else { return }
-                            session.setBinding(nil, for: slot)
-                            session.recording = nil
-                        },
+                        onCancel: { session.cancelRecording(request) },
+                        onClear: { session.finishRecording(request, binding: nil) },
                         onRecord: { chord, trigger in
-                            guard session.recording == slot, session.selection == button else { return }
-                            session.setBinding(.shortcut(chord, trigger: slot == .single ? trigger : .single), for: slot)
-                            session.recording = nil
+                            session.finishRecording(request, binding: .shortcut(chord, trigger: slot == .single ? trigger : .single))
                         }
                     )
-                    .id(slot)
+                    .id(request.id)
                 } else {
                     ForEach(GlobalMappingSlot.allCases) { slot in
                         slotCard(slot, draft: draft)
@@ -847,7 +872,7 @@ private struct KeymapInlineEditor: View {
                     }
                     Button("录制快捷键") {
                         choosingSlot = nil
-                        session.recording = slot
+                        session.startRecording(slot)
                     }
                     Button("清除") { session.setBinding(nil, for: slot) }
                 }
