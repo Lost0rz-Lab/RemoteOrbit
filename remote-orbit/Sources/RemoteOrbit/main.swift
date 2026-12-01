@@ -6590,7 +6590,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keymapOverlayController.requestClose()
             print("[KEYMAP] \(button.displayName) \(gesture) → 请求关闭当前快捷映射")
         } else {
-            keymapOverlayController.show(store: mappingStore)
+            // Do not actively take keyboard focus from a held or draining voice transaction.
+            let voiceOwnsInput = voicePress.hasVoiceKeyHeldForReconfiguration
+                || voicePress.hasReleaseOrTailOwnershipForReconfiguration
+                || voicePress.hasUnresolvedVoiceShortcutOwnership
+                || filter.isVoiceKeyHeld
+                || filter.hasActiveHardwareTriggerOwnership
+                || filter.isSyntheticTriggerDown
+                || filter.hasSyntheticTriggerOwnership
+            keymapOverlayController.show(store: mappingStore, acquireKeyboardFocus: !voiceOwnsInput)
             print("[KEYMAP] \(button.displayName) \(gesture) → 显示当前快捷映射")
         }
         return true

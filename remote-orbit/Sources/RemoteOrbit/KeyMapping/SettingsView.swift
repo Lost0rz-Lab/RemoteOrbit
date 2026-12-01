@@ -38,6 +38,7 @@ struct SettingsView: View {
     @State private var installationRefreshID = UUID()
     @State private var storageRefreshID = UUID()
     @State private var configurationMessage: String?
+    @State private var mappingResetError: String?
     @State private var isExportingDiagnostics = false
     @State private var diagnosticExportMessage: String?
     @State private var exportedArchiveURL: URL?
@@ -821,9 +822,13 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(!hasEditableScope)
                 }
             }
 
+            if let mappingResetError {
+                Text(mappingResetError).font(.caption).foregroundStyle(.red)
+            }
             if selectedButton == .microphone {
                 microphoneVoiceControlCard
             } else if hasEditableScope {
@@ -1745,23 +1750,21 @@ struct SettingsView: View {
     }
 
     private func resetSelectedButtonToDefault() {
-        if case let .template(id) = selectedTemplateTarget,
-           let template = selectedEditorTemplate,
-           !store.isGloballyPinned(selectedButton, slot: .single) {
-            let matchingPreset = AppTemplatePresetLibrary.all.first(where: {
-                $0.appBundleIdentifier == template.appBundleIdentifier &&
-                $0.templateName == template.templateName
-            })
-            let defaultBinding = matchingPreset?.bindings[selectedButton]
-                ?? DefaultBindings.all[selectedButton]
-                ?? .preset(.disabled)
-            let defaultProfile = matchingPreset?.gestureProfiles?[selectedButton] ?? .disabled
-            store.setBinding(defaultBinding, for: selectedButton, templateID: id)
-            store.setGestureProfile(defaultProfile, for: selectedButton, templateID: id)
-        } else {
-            let defaultBinding = DefaultBindings.all[selectedButton] ?? .preset(.disabled)
-            store.setBinding(defaultBinding, for: selectedButton)
-            store.setGestureProfile(.disabled, for: selectedButton)
+        guard hasEditableScope, selectedButton != .microphone else { return }
+        let scope: MappingEditScope
+        switch mappingScope {
+        case .global:
+            scope = .global
+        case let .app(bundleID):
+            guard case let .template(id) = selectedTemplateTarget,
+                  selectedEditorTemplate != nil else { return }
+            scope = .app(bundleID: bundleID, templateID: id)
+        }
+        do {
+            try store.resetButtonMappingForSettings(selectedButton, scope: scope)
+            mappingResetError = nil
+        } catch {
+            mappingResetError = "恢复默认失败：\(error.localizedDescription)"
         }
     }
 

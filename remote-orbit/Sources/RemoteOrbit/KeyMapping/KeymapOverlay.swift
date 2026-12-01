@@ -437,9 +437,11 @@ final class KeymapOverlayController {
 
     var isVisible: Bool { panel?.isVisible == true }
 
-    func show(store: MappingStore) {
+    func show(store: MappingStore, acquireKeyboardFocus: Bool = true) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.show(store: store) }
+            DispatchQueue.main.async { [weak self] in
+                self?.show(store: store, acquireKeyboardFocus: acquireKeyboardFocus)
+            }
             return
         }
         guard !isVisible else { return }
@@ -476,8 +478,13 @@ final class KeymapOverlayController {
         panel.becomesKeyOnlyIfNeeded = false
         panel.setFrame(frame, display: true)
         self.panel = panel
-        // Do not steal keyboard focus just to inspect the current mapping.
-        panel.orderFrontRegardless()
+        // A nonactivating key panel supports Escape/search without switching
+        // the frontmost application. A live voice transaction takes precedence.
+        if acquireKeyboardFocus {
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
     }
 
     func requestClose() {

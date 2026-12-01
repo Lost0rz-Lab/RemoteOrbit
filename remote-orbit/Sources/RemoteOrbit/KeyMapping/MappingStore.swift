@@ -693,6 +693,11 @@ final class MappingStore: ObservableObject {
     /// Raw values are editable; effective values explain inherited global slots.
     /// Only the active app template may be edited by the contextual console.
     func buttonEditSnapshot(for button: RemoteButton, scope: MappingEditScope) -> MappingButtonSnapshot? {
+        buttonEditSnapshot(for: button, scope: scope, requiresActiveTemplate: true)
+    }
+
+    private func buttonEditSnapshot(for button: RemoteButton, scope: MappingEditScope,
+                                    requiresActiveTemplate: Bool) -> MappingButtonSnapshot? {
         let globalBinding = binding(for: button)
         let globalProfile = gestureProfile(for: button)
         switch scope {
@@ -702,7 +707,9 @@ final class MappingStore: ObservableObject {
                 pinnedSlots: [], effectiveBinding: globalBinding, effectiveProfile: globalProfile
             )
         case let .app(bundleID, templateID):
-            guard let template = activeTemplate(for: bundleID), template.id == templateID else { return nil }
+            guard let template = template(withID: templateID),
+                  template.appBundleIdentifier == bundleID,
+                  !requiresActiveTemplate || activeTemplate(for: bundleID)?.id == templateID else { return nil }
             let rawBinding = binding(for: button, templateID: templateID)
             let rawProfile = gestureProfile(for: button, templateID: templateID)
             let pins = Set(GlobalMappingSlot.allCases.filter { isGloballyPinned(button, slot: $0) })
@@ -747,13 +754,29 @@ final class MappingStore: ObservableObject {
     /// Stage and persist before publishing. A failed write never changes the
     /// in-memory mapping or compatibility mirror; no partial per-slot saves.
     func commitButtonEdit(_ draft: MappingButtonDraft) throws {
+        try commitButtonEdit(draft, requiresActiveTemplate: true)
+    }
+
+    /// Settings explicitly selects a template, which need not be active.
+    /// Its per-button reset shares the same slot protection and transaction.
+    func resetButtonMappingForSettings(_ button: RemoteButton, scope: MappingEditScope) throws {
+        guard let snapshot = buttonEditSnapshot(for: button, scope: scope,
+                                                requiresActiveTemplate: false) else {
+            throw MappingEditError.staleTarget
+        }
+        try commitButtonEdit(resetButtonDraft(MappingButtonDraft(snapshot: snapshot)),
+                             requiresActiveTemplate: false)
+    }
+
+    private func commitButtonEdit(_ draft: MappingButtonDraft, requiresActiveTemplate: Bool) throws {
         guard hasLoaded, !isLoading, !isBatchingMutations, configurationWarning == nil else {
             throw MappingEditError.unavailableConfiguration
         }
         let original = draft.original
         let button = original.button
         guard button != .microphone else { throw MappingEditError.protectedSlot }
-        guard buttonEditSnapshot(for: button, scope: original.scope) == original else {
+        guard buttonEditSnapshot(for: button, scope: original.scope,
+                                 requiresActiveTemplate: requiresActiveTemplate) == original else {
             throw MappingEditError.staleTarget
         }
         let singleChanged = draft.binding != original.binding

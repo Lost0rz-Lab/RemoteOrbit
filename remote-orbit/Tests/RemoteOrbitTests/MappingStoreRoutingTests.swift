@@ -384,4 +384,42 @@ final class MappingStoreRoutingTests: XCTestCase {
             XCTAssertEqual(store.gestureProfile(for: .ok, templateID: id), .disabled)
         }
     }
+
+    func testSettingsResetInactiveTemplateDoesNotChangeGlobalOrActiveTemplate() throws {
+        try withEditStore { store, _, _ in
+            let bundleID = "com.example.SettingsReset"
+            let active = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "Active")
+            let inactive = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "Inactive")
+            store.setActiveTemplate(active)
+            store.setBinding(.preset(.paste), for: .ok)
+            store.setBinding(.preset(.copy), for: .ok, templateID: inactive)
+            store.setGestureProfile(ButtonGestureProfile(doubleTap: .preset(.paste), doubleTapEnabled: true),
+                                    for: .ok, templateID: inactive)
+            store.setGlobalPinning(true, for: .ok, slot: .single)
+            let scope = MappingEditScope.app(bundleID: bundleID, templateID: inactive)
+            XCTAssertNil(store.buttonEditSnapshot(for: .ok, scope: scope))
+            try store.resetButtonMappingForSettings(.ok, scope: scope)
+            XCTAssertEqual(store.activeTemplate(for: bundleID)?.id, active)
+            XCTAssertEqual(store.binding(for: .ok), .preset(.paste))
+            XCTAssertEqual(store.binding(for: .ok, templateID: inactive), .preset(.copy))
+            XCTAssertEqual(store.gestureProfile(for: .ok, templateID: inactive), .disabled)
+        }
+    }
+
+    func testScopedEditRejectsChangedOriginalButAllowsUnrelatedChanges() throws {
+        try withEditStore { store, _, _ in
+            let snapshot = try XCTUnwrap(store.buttonEditSnapshot(for: .ok, scope: .global))
+            var draft = MappingButtonDraft(snapshot: snapshot)
+            draft.binding = .preset(.copy)
+            store.setBinding(.preset(.paste), for: .home)
+            try store.commitButtonEdit(draft)
+            XCTAssertEqual(store.binding(for: .home), .preset(.paste))
+            let next = try XCTUnwrap(store.buttonEditSnapshot(for: .ok, scope: .global))
+            var stale = MappingButtonDraft(snapshot: next)
+            stale.binding = .preset(.paste)
+            store.setBinding(.preset(.returnKey), for: .ok)
+            XCTAssertThrowsError(try store.commitButtonEdit(stale))
+            XCTAssertEqual(store.binding(for: .ok), .preset(.returnKey))
+        }
+    }
 }
