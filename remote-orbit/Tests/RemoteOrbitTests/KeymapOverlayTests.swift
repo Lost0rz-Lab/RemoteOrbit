@@ -279,6 +279,10 @@ final class KeymapOverlayTests: XCTestCase {
     }
 
     func testResponsiveOverviewUsesMoreColumnsOnLargerDisplays() {
+        XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 600), 1)
+        XCTAssertGreaterThanOrEqual(KeymapOverlayLayout.primaryFontSize, 18)
+        XCTAssertGreaterThanOrEqual(KeymapOverlayLayout.cardTitleSize, 20)
+        XCTAssertGreaterThanOrEqual(KeymapOverlayLayout.secondaryFontSize, 14)
         XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 800), 2)
         XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 1024), 3)
         XCTAssertEqual(KeymapOverlayLayout.overviewColumnCount(panelWidth: 1536), 4)
@@ -325,6 +329,26 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertEqual(session.draft?.profile, session.draft?.original.profile)
             XCTAssertTrue(session.draft?.isDirty == true)
             XCTAssertNotEqual(store.binding(for: .ok), .preset(.copy))
+        }
+    }
+
+    func testInputFocusReleasedAfterRecordingSaveAndOverview() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            var released = 0
+            session.releaseInputFocus = { released += 1 }
+            session.request(.select(.ok))
+            released = 0
+            session.startRecording(.longPress)
+            session.cancelRecording(try XCTUnwrap(session.recording))
+            XCTAssertEqual(released, 1)
+            session.startRecording(.single)
+            session.finishRecording(try XCTUnwrap(session.recording), binding: .preset(.copy))
+            XCTAssertEqual(released, 2)
+            session.save()
+            XCTAssertEqual(released, 3)
+            session.request(.overview)
+            XCTAssertEqual(released, 4)
         }
     }
 }

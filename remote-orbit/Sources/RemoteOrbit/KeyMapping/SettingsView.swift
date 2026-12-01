@@ -2929,14 +2929,14 @@ struct ShortcutRecorderSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title ?? "设置 \(button.displayName) 的快捷键")
-                .font(.title3.weight(.semibold))
+                .font(inline ? .system(size: 24, weight: .semibold) : .title3.weight(.semibold))
             Text("按下一个键（可带修饰键），或直接按下修饰键（如 Control、Option、Shift、Command、Fn）。")
                 .foregroundColor(.secondary)
 
             HStack {
                 Spacer()
                 Text(preview)
-                    .font(.system(size: 26, weight: .medium, design: .rounded))
+                    .font(.system(size: inline ? 34 : 26, weight: .medium, design: .rounded))
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
                     .background(Color.accentColor.opacity(0.10))
@@ -2947,7 +2947,7 @@ struct ShortcutRecorderSheet: View {
             if showsTriggerMode {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("触发方式")
-                        .font(.caption)
+                        .font(inline ? .system(size: 15) : .caption)
                         .foregroundColor(.secondary)
                     Picker("触发方式", selection: $triggerMode) {
                         ForEach(ShortcutTriggerMode.allCases) { mode in
@@ -2956,14 +2956,14 @@ struct ShortcutRecorderSheet: View {
                     }
                     .pickerStyle(.segmented)
                     Text(triggerMode.helpText)
-                        .font(.footnote)
+                        .font(inline ? .system(size: 14) : .footnote)
                         .foregroundColor(.secondary)
                 }
             }
 
             if !errorText.isEmpty {
                 Text(errorText)
-                    .font(.footnote)
+                    .font(inline ? .system(size: 14) : .footnote)
                     .foregroundColor(.red)
             }
 
@@ -2971,7 +2971,7 @@ struct ShortcutRecorderSheet: View {
                 Button("重试录制") { startMonitoring() }
             }
             Text(inline ? "录制期间按 Esc 取消，完成后回到当前按键。" : "录制只在此窗口打开期间生效。")
-                .font(.footnote)
+                .font(inline ? .system(size: 14) : .footnote)
                 .foregroundColor(.secondary)
 
             HStack {
@@ -2980,7 +2980,9 @@ struct ShortcutRecorderSheet: View {
                 Button("取消") { requestTermination(.cancel) }
             }
         }
-        .padding(inline ? 8 : 24)
+        .font(inline ? .system(size: 18) : .body)
+        .controlSize(inline ? .large : .regular)
+        .padding(inline ? 20 : 24)
         .frame(width: inline ? nil : 480)
         .onAppear { startMonitoring() }
         .onDisappear { stopMonitoring() }
