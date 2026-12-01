@@ -29,23 +29,28 @@ struct KeymapPresentation: Equatable {
 
     static func resolve(
         store: MappingStore,
-        route: ApplicationRouteSnapshot = MappingStore.preferredApplicationRoute()
+        route: ApplicationRouteSnapshot = MappingStore.preferredApplicationRoute(),
+        scope frozenScope: MappingEditScope? = nil
     ) -> KeymapPresentation {
         let bundleID = route.bundleIdentifier
         let appName = displayName(for: bundleID)
         let template = bundleID.flatMap { store.activeTemplate(for: $0) }
-        let scopeName = template?.templateName ?? "通用映射"
+        let scope = frozenScope ?? template.map {
+            MappingEditScope.app(bundleID: $0.appBundleIdentifier, templateID: $0.id)
+        } ?? .global
+        let scopeName: String
+        switch scope {
+        case .global: scopeName = "通用映射"
+        case let .app(_, id):
+            scopeName = template?.id == id ? (template?.templateName ?? "程序模板") : "模板已变更 · 请重新打开"
+        }
         let buttons = RemoteButton.allCases.map { button in
-            KeymapButtonPresentation(
+            let snapshot = store.buttonEditSnapshot(for: button, scope: scope)
+            return KeymapButtonPresentation(
                 button: button,
-                lines: actionLines(
-                    for: button,
-                    binding: store.binding(for: button, appBundleIdentifier: bundleID),
-                    profile: store.gestureProfile(
-                        for: button,
-                        appBundleIdentifier: bundleID
-                    )
-                )
+                lines: snapshot.map {
+                    actionLines(for: button, binding: $0.effectiveBinding, profile: $0.effectiveProfile)
+                } ?? []
             )
         }
 
@@ -199,6 +204,191 @@ struct KeymapInvocationGate {
     }
 }
 
+enum KeymapEditorTransition: Equatable {
+    case close
+    case overview
+    case select(RemoteButton)
+    case scope(MappingEditScope)
+}
+
+/// Transient editing state for one panel. It never owns persisted mappings.
+final class KeymapOverlaySession: ObservableObject {
+    let route: ApplicationRouteSnapshot
+    let initialScope: MappingEditScope
+    @Published private(set) var selection: RemoteButton?
+    @Published var scope: MappingEditScope
+    @Published var draft: MappingButtonDraft?
+    @Published var pending: KeymapEditorTransition?
+    @Published var recording: GlobalMappingSlot?
+    @Published var message: String?
+    private let store: MappingStore
+    var onClose: () -> Void = {}
+
+    init(store: MappingStore, route: ApplicationRouteSnapshot) {
+        self.store = store
+        self.route = route
+        let template = store.activeTemplate(for: route.bundleIdentifier)
+        let resolved = template.map {
+            MappingEditScope.app(bundleID: $0.appBundleIdentifier, templateID: $0.id)
+        } ?? .global
+        initialScope = resolved
+        scope = resolved
+    }
+
+    func request(_ transition: KeymapEditorTransition) {
+        guard recording == nil else {
+            message = "请先完成或取消快捷键录制。"
+            return
+        }
+        if case let .select(button) = transition, button == selection { return }
+        if case let .scope(target) = transition, target == scope { return }
+        if draft?.isDirty == true {
+            pending = transition
+            return
+        }
+        perform(transition)
+    }
+
+    private func perform(_ transition: KeymapEditorTransition) {
+        pending = nil
+        message = nil
+        switch transition {
+        case .close: onClose()
+        case .overview:
+            selection = nil
+            draft = nil
+        case let .select(button):
+            selection = button
+            reload()
+        case let .scope(target):
+            scope = target
+            reload()
+        }
+    }
+
+    func reload() {
+        guard let selection, selection != .microphone else {
+            draft = nil
+            return
+        }
+        draft = store.buttonEditSnapshot(for: selection, scope: scope).map { MappingButtonDraft(snapshot: $0) }
+        if draft == nil { message = "原模板已不再生效，请关闭并重新打开控制台。" }
+    }
+
+    func save() {
+        guard recording == nil, let draft else { return }
+        do {
+            try store.commitButtonEdit(draft)
+            if let next = pending {
+                perform(next)
+            } else {
+                reload()
+                message = "已保存"
+            }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func discard() {
+        guard recording == nil else { return }
+        if let next = pending {
+            perform(next)
+        } else {
+            reload()
+            message = nil
+        }
+    }
+
+    func reset() {
+        guard let draft, recording == nil else { return }
+        self.draft = store.resetButtonDraft(draft)
+        message = nil
+    }
+
+    func setBinding(_ value: ButtonBinding?, for slot: GlobalMappingSlot) {
+        guard var draft, draft.original.canEdit(slot) else { return }
+        switch slot {
+        case .single:
+            draft.binding = value ?? .preset(.disabled)
+        case .doubleTap:
+            draft.profile.doubleTap = value
+            draft.profile.doubleTapEnabled = value?.isUsableGestureAction == true
+        case .longPress:
+            draft.profile.longPress = value
+            draft.profile.longPressEnabled = value?.isUsableGestureAction == true
+            if value == nil { draft.profile.longPressBehavior = .none }
+            else if draft.profile.longPressBehavior == .none { draft.profile.longPressBehavior = .triggerOnce }
+        }
+        normalize(&draft)
+        self.draft = draft
+        message = nil
+    }
+
+    func setEnabled(_ enabled: Bool, for slot: GlobalMappingSlot) {
+        guard var draft, draft.original.canEdit(slot) else { return }
+        switch slot {
+        case .single:
+            if !enabled { draft.binding = .preset(.disabled) }
+            else {
+                let previous = draft.original.binding
+                if previous.isUsableGestureAction { draft.binding = previous }
+                else {
+                    let fallback = DefaultBindings.all[draft.original.button] ?? .preset(.disabled)
+                    draft.binding = fallback
+                    if fallback.isDisabled { message = "请选择功能或录制快捷键以启用单击。" }
+                }
+            }
+        case .doubleTap:
+            guard !enabled || draft.profile.doubleTap?.isUsableGestureAction == true else {
+                message = "请选择功能或录制快捷键以启用双击。"
+                return
+            }
+            draft.profile.doubleTapEnabled = enabled
+        case .longPress:
+            guard !enabled || draft.profile.longPress?.isUsableGestureAction == true else {
+                message = "请选择功能或录制快捷键以启用长按。"
+                return
+            }
+            draft.profile.longPressEnabled = enabled
+            if enabled && draft.profile.longPressBehavior == .none { draft.profile.longPressBehavior = .triggerOnce }
+        }
+        normalize(&draft)
+        self.draft = draft
+    }
+
+    func setLongBehavior(_ behavior: ButtonLongPressBehavior) {
+        guard var draft, draft.original.canEdit(.longPress) else { return }
+        draft.profile.longPressBehavior = behavior
+        self.draft = draft
+    }
+
+    func setSingleTrigger(_ trigger: ShortcutTriggerMode) {
+        guard var draft, draft.original.canEdit(.single),
+              case let .shortcut(chord, _) = draft.binding else { return }
+        draft.binding = .shortcut(chord, trigger: trigger)
+        normalize(&draft)
+        self.draft = draft
+    }
+
+    func effectiveProfile(_ draft: MappingButtonDraft) -> ButtonGestureProfile {
+        let original = draft.original
+        if original.scope == .global { return draft.profile }
+        let pins = Set(original.pinnedSlots.map { GlobalMappingKey(button: original.button, slot: $0) })
+        return MappingStore.mergedGestureProfile(global: original.effectiveProfile,
+                                               template: draft.profile,
+                                               button: original.button,
+                                               globallyPinnedSlots: pins)
+    }
+
+    private func normalize(_ draft: inout MappingButtonDraft) {
+        if draft.original.canEdit(.single), effectiveProfile(draft).usesAdvancedGestures,
+           case let .shortcut(chord, .repeatWhileHeld) = draft.binding {
+            draft.binding = .shortcut(chord, trigger: .single)
+        }
+    }
+}
+
 private final class KeymapPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -206,6 +396,7 @@ private final class KeymapPanel: NSPanel {
 
 final class KeymapOverlayController {
     private var panel: KeymapPanel?
+    private var session: KeymapOverlaySession?
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -229,9 +420,10 @@ final class KeymapOverlayController {
             backing: .buffered,
             defer: false
         )
-        let view = KeymapOverlayView(store: store, route: route, onClose: { [weak self] in
-            self?.close()
-        })
+        let session = KeymapOverlaySession(store: store, route: route)
+        session.onClose = { [weak self] in self?.close() }
+        self.session = session
+        let view = KeymapOverlayView(store: store, session: session)
         let hosting = NSHostingView(rootView: view)
         hosting.frame = NSRect(origin: .zero, size: frame.size)
         hosting.autoresizingMask = [.width, .height]
@@ -251,24 +443,29 @@ final class KeymapOverlayController {
         panel.orderFrontRegardless()
     }
 
+    func requestClose() {
+        session?.request(.close)
+    }
+
     func close() {
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel = nil
+        session = nil
     }
 }
 
 struct KeymapOverlayView: View {
     @ObservedObject var store: MappingStore
-    let route: ApplicationRouteSnapshot
-    let onClose: () -> Void
-    @State private var selectedButton: RemoteButton?
+    @ObservedObject var session: KeymapOverlaySession
+
+    private var selectedButton: RemoteButton? { session.selection }
 
     private let leftButtons: [RemoteButton] = [.power, .left, .down, .back, .home, .menu]
     private let rightButtons: [RemoteButton] = [.microphone, .up, .ok, .right, .volumeUp, .volumeDown, .tv]
 
     private var presentation: KeymapPresentation {
-        KeymapPresentation.resolve(store: store, route: route)
+        KeymapPresentation.resolve(store: store, route: session.route, scope: session.initialScope)
     }
 
     var body: some View {
@@ -276,11 +473,15 @@ struct KeymapOverlayView: View {
             let compact = geometry.size.width < 850
             VStack(spacing: 16) {
                 header
+                if session.pending != nil { pendingBar }
                 if compact {
                     ScrollView {
                         VStack(spacing: 16) {
                             remoteBody
                                 .frame(width: 160, height: 420)
+                            if session.selection != nil {
+                                editor
+                            }
                             HStack(alignment: .top, spacing: 12) {
                                 mappingColumn(leftButtons)
                                 mappingColumn(rightButtons)
@@ -295,8 +496,14 @@ struct KeymapOverlayView: View {
                         remoteBody
                             .frame(width: min(geometry.size.width * 0.19, 230),
                                    height: min(max(geometry.size.height - 170, 1), 650))
-                        ScrollView { mappingColumn(rightButtons).padding(4) }
-                            .frame(maxWidth: .infinity)
+                        ScrollView {
+                            if session.selection != nil {
+                                editor.padding(4)
+                            } else {
+                                mappingColumn(rightButtons).padding(4)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                     .frame(maxHeight: .infinity)
                 }
@@ -311,7 +518,15 @@ struct KeymapOverlayView: View {
                 .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .onExitCommand(perform: onClose)
+        .onExitCommand {
+            if session.recording != nil {
+                session.message = "请先取消录制。"
+            } else if session.selection != nil {
+                session.request(.overview)
+            } else {
+                session.request(.close)
+            }
+        }
     }
 
     private var header: some View {
@@ -324,11 +539,75 @@ struct KeymapOverlayView: View {
                     .lineLimit(2)
             }
             Spacer()
-            Button(action: onClose) {
+            Button(action: { session.request(.close) }) {
                 Image(systemName: "xmark.circle.fill").font(.title2)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭快捷映射")
+        }
+    }
+
+    private var pendingBar: some View {
+        HStack {
+            Text("当前按键有未保存修改。")
+            Spacer()
+            Button("保存并继续") { session.save() }
+                .buttonStyle(.borderedProminent)
+            Button("放弃修改") { session.discard() }
+            Button("继续编辑") { session.pending = nil }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private var editor: some View {
+        if let button = session.selection {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("\(button.displayName) · 编辑").font(.title3.weight(.semibold))
+                    Spacer()
+                    Button("总览") { session.request(.overview) }
+                }
+                if button == .microphone {
+                    Text("麦克风键为遥控器语音专用键。")
+                    Text("短按：无操作\n长按：遥控器语音输入")
+                        .foregroundStyle(.secondary)
+                } else {
+                    if session.initialScope != .global {
+                        HStack {
+                            Button("当前应用") { session.request(.scope(session.initialScope)) }
+                                .disabled(session.scope == session.initialScope || session.recording != nil)
+                            Button("通用映射") { session.request(.scope(.global)) }
+                                .disabled(session.scope == .global || session.recording != nil)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Text(session.scope == .global ? "修改范围：通用映射（可能被应用模板覆盖）" : "修改范围：打开时的当前应用模板")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if session.draft != nil {
+                        KeymapInlineEditor(session: session, button: button)
+                            .id(button)
+                        HStack {
+                            Button("恢复默认") { session.reset() }
+                            Spacer()
+                            Button("取消") { session.discard() }
+                            Button("保存") { session.save() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .disabled(session.recording != nil || session.pending != nil)
+                    } else {
+                        Text("当前模板不可编辑，请重新打开控制台。").foregroundStyle(.secondary)
+                    }
+                }
+                if let message = session.message {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
@@ -342,10 +621,15 @@ struct KeymapOverlayView: View {
     }
 
     private func mappingCard(_ button: RemoteButton) -> some View {
-        let lines = presentation.buttons.first(where: { $0.button == button })?.lines ?? []
+        let resolved = presentation.buttons.first(where: { $0.button == button })?.lines ?? []
+        let lines: [KeymapActionLine] = button == .microphone ? resolved : (
+            resolved.isEmpty ? [KeymapActionLine(id: "\(button.rawValue)-stale", gesture: "", action: "模板已变更")] :
+            resolved + ["双击", "长按"].filter { gesture in !resolved.contains { $0.gesture.hasPrefix(gesture) } }
+                .map { KeymapActionLine(id: "\(button.rawValue)-\($0)-disabled", gesture: $0, action: "未启用") }
+        )
         let selected = selectedButton == button
         return Button {
-            selectedButton = button
+            session.request(.select(button))
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Label(button.displayName, systemImage: symbolName(for: button))
@@ -425,7 +709,7 @@ struct KeymapOverlayView: View {
     private func remoteButton(_ button: RemoteButton, size: CGFloat) -> some View {
         let selected = selectedButton == button
         return Button {
-            selectedButton = button
+            session.request(.select(button))
         } label: {
             ZStack {
                 Circle().fill(selected ? Color.accentColor : Color.primary.opacity(0.16))
@@ -471,5 +755,167 @@ struct KeymapOverlayView: View {
         case .menu: return "line.3.horizontal"
         case .tv: return "rectangle.on.rectangle"
         }
+    }
+}
+
+
+/// Inline-only editor. The existing recorder view is embedded directly rather
+/// than presented as a sheet or routed through Settings.
+private struct KeymapInlineEditor: View {
+    @ObservedObject var session: KeymapOverlaySession
+    let button: RemoteButton
+    @State private var choosingSlot: GlobalMappingSlot?
+    @State private var search = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let draft = session.draft {
+                if let slot = session.recording {
+                    ShortcutRecorderSheet(
+                        button: button,
+                        title: "录制\(slot.displayName)快捷键",
+                        showsTriggerMode: slot == .single && !session.effectiveProfile(draft).usesAdvancedGestures,
+                        clearButtonTitle: "清除",
+                        initialTriggerMode: slot == .single ? (draft.binding.shortcutTriggerMode ?? .single) : .single,
+                        inline: true,
+                        onCancel: { session.recording = nil },
+                        onClear: {
+                            guard session.recording == slot else { return }
+                            session.setBinding(nil, for: slot)
+                            session.recording = nil
+                        },
+                        onRecord: { chord, trigger in
+                            guard session.recording == slot, session.selection == button else { return }
+                            session.setBinding(.shortcut(chord, trigger: slot == .single ? trigger : .single), for: slot)
+                            session.recording = nil
+                        }
+                    )
+                    .id(slot)
+                } else {
+                    ForEach(GlobalMappingSlot.allCases) { slot in
+                        slotCard(slot, draft: draft)
+                    }
+                }
+            }
+        }
+        .onChange(of: session.scope) { _ in choosingSlot = nil; search = "" }
+    }
+
+    private func slotBinding(_ slot: GlobalMappingSlot, draft: MappingButtonDraft) -> ButtonBinding? {
+        let effective = !draft.original.canEdit(slot)
+        switch slot {
+        case .single: return effective ? draft.original.effectiveBinding : draft.binding
+        case .doubleTap: return effective ? draft.original.effectiveProfile.doubleTap : draft.profile.doubleTap
+        case .longPress: return effective ? draft.original.effectiveProfile.longPress : draft.profile.longPress
+        }
+    }
+
+    private func enabled(_ slot: GlobalMappingSlot, draft: MappingButtonDraft) -> Bool {
+        let profile = session.effectiveProfile(draft)
+        switch slot {
+        case .single: return slotBinding(slot, draft: draft)?.isDisabled == false
+        case .doubleTap: return profile.doubleTapEnabled
+        case .longPress: return profile.longPressEnabled
+        }
+    }
+
+    private func slotCard(_ slot: GlobalMappingSlot, draft: MappingButtonDraft) -> some View {
+        let editable = draft.original.canEdit(slot)
+        let binding = slotBinding(slot, draft: draft)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(slot.displayName).font(.headline)
+                Spacer()
+                if !editable {
+                    Text("通用锁定").font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("启用", isOn: Binding(
+                    get: { enabled(slot, draft: session.draft ?? draft) },
+                    set: { session.setEnabled($0, for: slot) }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(!editable || session.pending != nil)
+            }
+            Text(binding?.displayName ?? "未配置")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+            if editable {
+                HStack {
+                    Button("选择功能") {
+                        choosingSlot = choosingSlot == slot ? nil : slot
+                        search = ""
+                    }
+                    Button("录制快捷键") {
+                        choosingSlot = nil
+                        session.recording = slot
+                    }
+                    Button("清除") { session.setBinding(nil, for: slot) }
+                }
+                .controlSize(.small)
+                .disabled(session.pending != nil)
+                if slot == .single, case .shortcut = binding, !session.effectiveProfile(draft).usesAdvancedGestures {
+                    Picker("触发方式", selection: Binding(
+                        get: { session.draft?.binding.shortcutTriggerMode ?? .single },
+                        set: { session.setSingleTrigger($0) }
+                    )) {
+                        ForEach(ShortcutTriggerMode.allCases) { mode in
+                            Text(mode.shortLabel).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if slot == .longPress, enabled(slot, draft: draft) {
+                    Picker("长按行为", selection: Binding(
+                        get: { session.draft?.profile.longPressBehavior ?? .triggerOnce },
+                        set: { session.setLongBehavior($0) }
+                    )) {
+                        Text("触发一次").tag(ButtonLongPressBehavior.triggerOnce)
+                        Text("按住重复").tag(ButtonLongPressBehavior.repeatWhileHeld)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if choosingSlot == slot {
+                    actionList(slot)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func actionList(_ slot: GlobalMappingSlot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("搜索功能", text: $search)
+                .textFieldStyle(.roundedBorder)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(MappingEditPolicy.actionCategories(for: session.scope.bundleID)) { category in
+                        let actions = ButtonAction.allCases.filter {
+                            $0 != .disabled && $0.category == category &&
+                                (search.isEmpty || $0.displayName.localizedCaseInsensitiveContains(search))
+                        }
+                        if !actions.isEmpty {
+                            Text(category.displayName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(actions) { action in
+                                Button {
+                                    session.setBinding(.preset(action), for: slot)
+                                    choosingSlot = nil
+                                    search = ""
+                                } label: {
+                                    Text(action.displayName)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 240)
+        }
+        .padding(8)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        .disabled(session.pending != nil)
     }
 }

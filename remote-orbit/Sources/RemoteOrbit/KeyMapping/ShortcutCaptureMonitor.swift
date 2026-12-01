@@ -402,6 +402,7 @@ private func shortcutCaptureMonitorCallback(
 enum ShortcutCaptureMonitorError: LocalizedError {
     case eventTapUnavailable
     case eventTapDisabled
+    case captureAlreadyRunning
 
     var errorDescription: String? {
         switch self {
@@ -409,6 +410,8 @@ enum ShortcutCaptureMonitorError: LocalizedError {
             return "无法安装系统级快捷键捕获，请检查输入监控权限。"
         case .eventTapDisabled:
             return "系统级快捷键捕获已被 macOS 停用，本次录制已取消。"
+        case .captureAlreadyRunning:
+            return "另一个快捷键正在录制，请先完成或取消。"
         }
     }
 }
@@ -420,11 +423,16 @@ final class ShortcutCaptureMonitor {
     var onRecord: (KeyChord, ShortcutTriggerMode) -> Void = { _, _ in }
     var onVoiceRecord: (VoiceShortcutBinding) -> Void = { _ in }
     var onVoiceCancel: () -> Void = {}
+    var onKeyboardCancel: () -> Void = {}
     var onError: (String) -> Void = { _ in }
     var onStopped: () -> Void = {}
 
+    private static let ownerLock = NSLock()
+    private static weak var activeMonitor: ShortcutCaptureMonitor?
+
     private let triggerModeProvider: TriggerModeProvider
     private let voiceCaptureEnabled: Bool
+    private let cancelOnEscape: Bool
     private var keyboardCancellationPending = false
     private let initialFlags: CGEventFlags
     private var stateMachine: ShortcutCaptureStateMachine
@@ -436,11 +444,13 @@ final class ShortcutCaptureMonitor {
     init(
         initiallyHeldFlags: CGEventFlags = [],
         triggerModeProvider: @escaping TriggerModeProvider,
-        voiceCaptureEnabled: Bool = false
+        voiceCaptureEnabled: Bool = false,
+        cancelOnEscape: Bool = false
     ) {
         initialFlags = initiallyHeldFlags
         self.triggerModeProvider = triggerModeProvider
         self.voiceCaptureEnabled = voiceCaptureEnabled
+        self.cancelOnEscape = cancelOnEscape
         stateMachine = ShortcutCaptureStateMachine(
             initiallyHeldModifiers: Self.modifiers(from: initiallyHeldFlags),
             initiallyHoldingFn: initiallyHeldFlags.contains(.maskSecondaryFn),
@@ -451,6 +461,14 @@ final class ShortcutCaptureMonitor {
     @discardableResult
     func start() -> Bool {
         guard !isRunning else { return true }
+        Self.ownerLock.lock()
+        let available = Self.activeMonitor == nil || Self.activeMonitor === self
+        if available { Self.activeMonitor = self }
+        Self.ownerLock.unlock()
+        guard available else {
+            report(.captureAlreadyRunning)
+            return false
+        }
 
         stateMachine.reset(
             initiallyHeldModifiers: Self.modifiers(from: initialFlags),
@@ -529,8 +547,16 @@ final class ShortcutCaptureMonitor {
         guard let input = Self.input(type: type, event: event) else {
             return Unmanaged.passUnretained(event)
         }
+        let wasWaitingForNeutral = stateMachine.phase == .waitingForNeutral
         var decision = stateMachine.handle(input)
-        if voiceCaptureEnabled, Self.isVoiceCancelInput(input) {
+        let isEscapeCancel: Bool
+        if case let .keyDown(code, _, modifiers, isRepeat) = input {
+            isEscapeCancel = cancelOnEscape && !wasWaitingForNeutral
+                && code == 53 && modifiers.isEmpty && !isRepeat
+        } else {
+            isEscapeCancel = false
+        }
+        if (voiceCaptureEnabled && Self.isVoiceCancelInput(input)) || isEscapeCancel {
             let cancellation = stateMachine.requestCancel()
             keyboardCancellationPending = true
             decision = ShortcutCaptureDecision(
@@ -574,7 +600,8 @@ final class ShortcutCaptureMonitor {
             if decision.didStop {
                 if self.keyboardCancellationPending {
                     self.keyboardCancellationPending = false
-                    self.onVoiceCancel()
+                    if self.voiceCaptureEnabled { self.onVoiceCancel() }
+                    else { self.onKeyboardCancel() }
                 }
                 self.onStopped()
             }
@@ -602,6 +629,9 @@ final class ShortcutCaptureMonitor {
         runLoopSource = nil
         eventTap = nil
         isRunning = false
+        Self.ownerLock.lock()
+        if Self.activeMonitor === self { Self.activeMonitor = nil }
+        Self.ownerLock.unlock()
         drainRetain = nil
         if notify, wasActive { onStopped() }
     }

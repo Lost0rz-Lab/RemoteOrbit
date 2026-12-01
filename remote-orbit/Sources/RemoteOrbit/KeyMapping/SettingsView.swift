@@ -2894,6 +2894,7 @@ struct ShortcutRecorderSheet: View {
     let title: String?
     let showsTriggerMode: Bool
     let clearButtonTitle: String
+    let inline: Bool
     let onCancel: () -> Void
     let onClear: () -> Void
     let onRecord: (KeyChord, ShortcutTriggerMode) -> Void
@@ -2915,6 +2916,7 @@ struct ShortcutRecorderSheet: View {
         showsTriggerMode: Bool = true,
         clearButtonTitle: String = "禁用这个按键",
         initialTriggerMode: ShortcutTriggerMode,
+        inline: Bool = false,
         onCancel: @escaping () -> Void,
         onClear: @escaping () -> Void,
         onRecord: @escaping (KeyChord, ShortcutTriggerMode) -> Void
@@ -2923,6 +2925,7 @@ struct ShortcutRecorderSheet: View {
         self.title = title
         self.showsTriggerMode = showsTriggerMode
         self.clearButtonTitle = clearButtonTitle
+        self.inline = inline
         self.onCancel = onCancel
         self.onClear = onClear
         self.onRecord = onRecord
@@ -2970,7 +2973,10 @@ struct ShortcutRecorderSheet: View {
                     .foregroundColor(.red)
             }
 
-            Text("录制只在此窗口打开期间生效。")
+            if inline && !errorText.isEmpty && captureMonitor == nil {
+                Button("重试录制") { startMonitoring() }
+            }
+            Text(inline ? "录制期间按 Esc 取消，完成后回到当前按键。" : "录制只在此窗口打开期间生效。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
 
@@ -2980,8 +2986,8 @@ struct ShortcutRecorderSheet: View {
                 Button("取消") { requestTermination(.cancel) }
             }
         }
-        .padding(24)
-        .frame(width: 480)
+        .padding(inline ? 8 : 24)
+        .frame(width: inline ? nil : 480)
         .onAppear { startMonitoring() }
         .onDisappear { stopMonitoring() }
     }
@@ -2994,7 +3000,8 @@ struct ShortcutRecorderSheet: View {
         let initialFlags = CGEventSource.flagsState(.combinedSessionState)
         let monitor = ShortcutCaptureMonitor(
             initiallyHeldFlags: initialFlags,
-            triggerModeProvider: { triggerMode }
+            triggerModeProvider: { triggerMode },
+            cancelOnEscape: inline
         )
         monitor.onPreview = { value in
             preview = value
@@ -3004,11 +3011,21 @@ struct ShortcutRecorderSheet: View {
             errorText = value
         }
         monitor.onRecord = { chord, trigger in
+            guard pendingTermination == nil else { return }
             preview = chord.displayName
             onRecord(chord, trigger)
         }
+        monitor.onKeyboardCancel = {
+            captureMonitor = nil
+            pendingTermination = nil
+            onCancel()
+        }
         monitor.onStopped = {
-            finishPendingTermination()
+            if pendingTermination != nil {
+                finishPendingTermination()
+            } else {
+                captureMonitor = nil
+            }
         }
         captureMonitor = monitor
         if !monitor.start() {

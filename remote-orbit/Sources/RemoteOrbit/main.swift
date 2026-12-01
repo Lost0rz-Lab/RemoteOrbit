@@ -6585,8 +6585,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard keymapInvocationGate.accept(button, isHeld: holdBound) else { return true }
 
         if keymapOverlayController.isVisible {
-            keymapOverlayController.close()
-            print("[KEYMAP] \(button.displayName) \(gesture) → 隐藏当前快捷映射")
+            keymapOverlayController.requestClose()
+            print("[KEYMAP] \(button.displayName) \(gesture) → 请求关闭当前快捷映射")
         } else {
             keymapOverlayController.show(store: mappingStore)
             print("[KEYMAP] \(button.displayName) \(gesture) → 显示当前快捷映射")
