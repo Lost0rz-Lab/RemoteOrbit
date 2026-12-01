@@ -5689,6 +5689,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             print("[VOICE] press rejected during trigger reconfiguration or runtime lock")
             return
         }
+        keymapOverlayController.yieldKeyboardForExternalInput()
         let gestureID = UUID()
         let occurrenceUptime = diagnosticUptimeProvider()
         let hidConnectedAtEntry = hidConnected
@@ -5939,6 +5940,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(qaTapRecreation)
         menu.addItem(.separator())
 #endif
+
+        let keymapConsole = NSMenuItem(
+            title: "快捷映射控制台…",
+            action: #selector(openKeymapConsole),
+            keyEquivalent: ""
+        )
+        keymapConsole.target = self
+        menu.addItem(keymapConsole)
 
         let controlCenter = NSMenuItem(
             title: "打开设置…",
@@ -6330,6 +6339,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ) {
                     return
                 }
+                self.keymapOverlayController.yieldKeyboardForExternalInput()
                 let sent = KeyInjector.send(
                     binding,
                     targetApplicationBundleIdentifier: self.mappingStore
@@ -6417,6 +6427,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if case let .shortcut(_, trigger) = binding, trigger != .repeatWhileHeld {
                 return
             }
+            self.keymapOverlayController.yieldKeyboardForExternalInput()
             let sent = KeyInjector.send(
                 binding,
                 targetApplicationBundleIdentifier: self.mappingStore
@@ -6539,6 +6550,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        keymapOverlayController.yieldKeyboardForExternalInput()
         let sent = KeyInjector.send(
             binding,
             targetApplicationBundleIdentifier: event.context
@@ -6590,18 +6602,32 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keymapOverlayController.requestClose()
             print("[KEYMAP] \(button.displayName) \(gesture) → 请求关闭当前快捷映射")
         } else {
-            // Do not actively take keyboard focus from a held or draining voice transaction.
-            let voiceOwnsInput = voicePress.hasVoiceKeyHeldForReconfiguration
-                || voicePress.hasReleaseOrTailOwnershipForReconfiguration
-                || voicePress.hasUnresolvedVoiceShortcutOwnership
-                || filter.isVoiceKeyHeld
-                || filter.hasActiveHardwareTriggerOwnership
-                || filter.isSyntheticTriggerDown
-                || filter.hasSyntheticTriggerOwnership
-            keymapOverlayController.show(store: mappingStore, acquireKeyboardFocus: !voiceOwnsInput)
+            showKeymapConsole()
             print("[KEYMAP] \(button.displayName) \(gesture) → 显示当前快捷映射")
         }
         return true
+    }
+
+    private var keymapMayAcquireKeyboardFocus: Bool {
+        !voicePress.hasVoiceKeyHeldForReconfiguration
+            && !voicePress.hasReleaseOrTailOwnershipForReconfiguration
+            && !voicePress.hasUnresolvedVoiceShortcutOwnership
+            && !filter.isVoiceKeyHeld
+            && !filter.hasActiveHardwareTriggerOwnership
+            && !filter.isSyntheticTriggerDown
+            && !filter.hasSyntheticTriggerOwnership
+            && voiceFocusTransactions.activeGestureID == nil
+    }
+
+    private func showKeymapConsole() {
+        keymapOverlayController.show(store: mappingStore, permitsKeyboardFocus: { [weak self] in
+            self?.keymapMayAcquireKeyboardFocus == true
+        })
+    }
+
+    @objc private func openKeymapConsole() {
+        if keymapOverlayController.isVisible { keymapOverlayController.requestClose() }
+        else { showKeymapConsole() }
     }
 
     private func actionHUDState(

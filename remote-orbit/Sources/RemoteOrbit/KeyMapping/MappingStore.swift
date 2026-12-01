@@ -98,6 +98,24 @@ enum MappingEditPolicy {
         return AppTemplatePresetLibrary.exclusiveCategories(for: bundleID) + generic
     }
 
+    static func preservingPinnedGestureSlots(
+        proposed: ButtonGestureProfile,
+        original: ButtonGestureProfile,
+        pinnedSlots: Set<GlobalMappingSlot>
+    ) -> ButtonGestureProfile {
+        var result = proposed
+        if pinnedSlots.contains(.doubleTap) {
+            result.doubleTap = original.doubleTap
+            result.doubleTapEnabled = original.doubleTapEnabled
+        }
+        if pinnedSlots.contains(.longPress) {
+            result.longPress = original.longPress
+            result.longPressEnabled = original.longPressEnabled
+            result.longPressBehavior = original.longPressBehavior
+        }
+        return result
+    }
+
     static func permits(_ binding: ButtonBinding?, in scope: MappingEditScope) -> Bool {
         guard let binding else { return true }
         switch binding {
@@ -755,6 +773,19 @@ final class MappingStore: ObservableObject {
     /// in-memory mapping or compatibility mirror; no partial per-slot saves.
     func commitButtonEdit(_ draft: MappingButtonDraft) throws {
         try commitButtonEdit(draft, requiresActiveTemplate: true)
+    }
+
+    /// Settings may edit an explicitly selected inactive template. Keep its
+    /// raw pinned slots intact even when its UI passes the effective profile.
+    func setEditableGestureProfileForSettings(_ proposed: ButtonGestureProfile,
+                                              for button: RemoteButton, templateID: UUID) {
+        guard button != .microphone, template(withID: templateID) != nil else { return }
+        let original = gestureProfile(for: button, templateID: templateID)
+        let pins = Set(GlobalMappingSlot.allCases.filter { isGloballyPinned(button, slot: $0) })
+        let editable = MappingEditPolicy.preservingPinnedGestureSlots(
+            proposed: proposed, original: original, pinnedSlots: pins
+        )
+        setGestureProfile(editable, for: button, templateID: templateID)
     }
 
     /// Settings explicitly selects a template, which need not be active.

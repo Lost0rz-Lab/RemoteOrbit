@@ -2262,18 +2262,7 @@ struct SettingsView: View {
             store.setGestureProfile(profile, for: button)
             return
         }
-        var editableProfile = profile
-        let globalProfile = store.gestureProfile(for: button)
-        if store.isGloballyPinned(button, slot: .doubleTap) {
-            editableProfile.doubleTapEnabled = globalProfile.doubleTapEnabled
-            editableProfile.doubleTap = globalProfile.doubleTap
-        }
-        if store.isGloballyPinned(button, slot: .longPress) {
-            editableProfile.longPressEnabled = globalProfile.longPressEnabled
-            editableProfile.longPress = globalProfile.longPress
-            editableProfile.longPressBehavior = globalProfile.longPressBehavior
-        }
-        store.setGestureProfile(editableProfile, for: button, templateID: id)
+        store.setEditableGestureProfileForSettings(profile, for: button, templateID: id)
     }
 
     private func setCurrentSingleEnabled(_ enabled: Bool) {
@@ -2894,6 +2883,8 @@ struct ShortcutRecorderSheet: View {
     let showsTriggerMode: Bool
     let clearButtonTitle: String
     let inline: Bool
+    let inlineSessionID: UUID?
+    let canStartCapture: () -> Bool
     let onCancel: () -> Void
     let onClear: () -> Void
     let onRecord: (KeyChord, ShortcutTriggerMode) -> Void
@@ -2916,6 +2907,8 @@ struct ShortcutRecorderSheet: View {
         clearButtonTitle: String = "禁用这个按键",
         initialTriggerMode: ShortcutTriggerMode,
         inline: Bool = false,
+        inlineSessionID: UUID? = nil,
+        canStartCapture: @escaping () -> Bool = { true },
         onCancel: @escaping () -> Void,
         onClear: @escaping () -> Void,
         onRecord: @escaping (KeyChord, ShortcutTriggerMode) -> Void
@@ -2925,6 +2918,8 @@ struct ShortcutRecorderSheet: View {
         self.showsTriggerMode = showsTriggerMode
         self.clearButtonTitle = clearButtonTitle
         self.inline = inline
+        self.inlineSessionID = inlineSessionID
+        self.canStartCapture = canStartCapture
         self.onCancel = onCancel
         self.onClear = onClear
         self.onRecord = onRecord
@@ -2997,6 +2992,10 @@ struct ShortcutRecorderSheet: View {
     private func startMonitoring() {
         stopMonitoring()
         guard captureMonitor == nil else { return }
+        guard canStartCapture() else {
+            errorText = "窗口未获得键盘焦点，无法开始录制。"
+            return
+        }
         preview = "请按下快捷键"
         errorText = ""
 
@@ -3004,7 +3003,8 @@ struct ShortcutRecorderSheet: View {
         let monitor = ShortcutCaptureMonitor(
             initiallyHeldFlags: initialFlags,
             triggerModeProvider: { triggerMode },
-            cancelOnEscape: inline
+            cancelOnEscape: inline,
+            inlineSessionID: inlineSessionID
         )
         monitor.onPreview = { value in
             preview = value

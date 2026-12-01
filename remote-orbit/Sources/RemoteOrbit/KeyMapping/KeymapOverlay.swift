@@ -171,6 +171,12 @@ struct KeymapPresentation: Equatable {
 }
 
 enum KeymapOverlayLayout {
+    static func overviewColumnCount(panelWidth: CGFloat) -> Int {
+        if panelWidth >= 1420 { return 4 }
+        if panelWidth >= 910 { return 3 }
+        return 2
+    }
+
     static func panelFrame(in visibleFrame: NSRect) -> NSRect {
         let width = visibleFrame.width * 0.8
         let height = visibleFrame.height * 0.8
@@ -231,6 +237,8 @@ final class KeymapOverlaySession: ObservableObject {
     private let store: MappingStore
     private var lastEnabledSingleBinding: ButtonBinding?
     var onClose: () -> Void = {}
+    var acquireInputFocus: () -> Bool = { true }
+    var hasInputFocus: () -> Bool = { true }
 
     init(store: MappingStore, route: ApplicationRouteSnapshot) {
         self.store = store
@@ -322,9 +330,29 @@ final class KeymapOverlaySession: ObservableObject {
         message = nil
     }
 
+    @discardableResult
+    func requestInputFocus() -> Bool {
+        guard acquireInputFocus() else {
+            message = "当前键盘输入由其他操作占用，请稍后再编辑或录制。"
+            return false
+        }
+        return true
+    }
+
+    func canStartRecording(_ request: KeymapRecordingRequest) -> Bool {
+        recording == request && hasInputFocus()
+    }
+
+    func interruptRecording() {
+        guard let request = recording else { return }
+        ShortcutCaptureMonitor.interruptInlineCapture(sessionID: request.id)
+        recording = nil
+        message = "已取消录制，未保存的映射仍保留。"
+    }
+
     func startRecording(_ slot: GlobalMappingSlot) {
         guard recording == nil, pending == nil, let draft,
-              draft.original.canEdit(slot) else { return }
+              draft.original.canEdit(slot), requestInputFocus() else { return }
         recording = KeymapRecordingRequest(button: draft.original.button, scope: scope, slot: slot)
         message = nil
     }
@@ -427,20 +455,21 @@ final class KeymapOverlaySession: ObservableObject {
 }
 
 private final class KeymapPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    var permitsKeyboardFocus: () -> Bool = { true }
+    override var canBecomeKey: Bool { permitsKeyboardFocus() }
     override var canBecomeMain: Bool { false }
 }
 
-final class KeymapOverlayController {
+final class KeymapOverlayController: NSObject, NSWindowDelegate {
     private var panel: KeymapPanel?
     private var session: KeymapOverlaySession?
 
     var isVisible: Bool { panel?.isVisible == true }
 
-    func show(store: MappingStore, acquireKeyboardFocus: Bool = true) {
+    func show(store: MappingStore, permitsKeyboardFocus: @escaping () -> Bool = { true }) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
-                self?.show(store: store, acquireKeyboardFocus: acquireKeyboardFocus)
+                self?.show(store: store, permitsKeyboardFocus: permitsKeyboardFocus)
             }
             return
         }
@@ -461,6 +490,17 @@ final class KeymapOverlayController {
         )
         let session = KeymapOverlaySession(store: store, route: route)
         session.onClose = { [weak self] in self?.close() }
+        panel.permitsKeyboardFocus = permitsKeyboardFocus
+        panel.delegate = self
+        session.acquireInputFocus = { [weak panel] in
+            guard let panel, panel.permitsKeyboardFocus() else { return false }
+            panel.makeKeyAndOrderFront(nil)
+            return panel.isKeyWindow
+        }
+        session.hasInputFocus = { [weak panel] in
+            guard let panel else { return false }
+            return panel.isKeyWindow && panel.permitsKeyboardFocus()
+        }
         self.session = session
         let view = KeymapOverlayView(store: store, session: session)
         let hosting = NSHostingView(rootView: view)
@@ -475,16 +515,27 @@ final class KeymapOverlayController {
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.becomesKeyOnlyIfNeeded = false
+        panel.becomesKeyOnlyIfNeeded = true
         panel.setFrame(frame, display: true)
         self.panel = panel
-        // A nonactivating key panel supports Escape/search without switching
-        // the frontmost application. A live voice transaction takes precedence.
-        if acquireKeyboardFocus {
-            panel.makeKeyAndOrderFront(nil)
-        } else {
-            panel.orderFrontRegardless()
-        }
+        // Overview is passive. Search and recording request key focus only
+        // when needed, without activating the application's main window.
+        panel.orderFrontRegardless()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === panel else { return }
+        session?.interruptRecording()
+    }
+
+    /// External remote actions keep their original application routing.
+    /// Ordering out releases the nonactivating key lease; ordering front
+    /// does not acquire it again. The same session/draft remains intact.
+    func yieldKeyboardForExternalInput() {
+        session?.interruptRecording()
+        guard let panel, panel.isKeyWindow else { return }
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
     }
 
     func requestClose() {
@@ -492,6 +543,8 @@ final class KeymapOverlayController {
     }
 
     func close() {
+        session?.interruptRecording()
+        panel?.delegate = nil
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel = nil
@@ -505,55 +558,34 @@ struct KeymapOverlayView: View {
 
     private var selectedButton: RemoteButton? { session.selection }
 
-    private let leftButtons: [RemoteButton] = [.power, .left, .down, .back, .home, .menu]
-    private let rightButtons: [RemoteButton] = [.microphone, .up, .ok, .right, .volumeUp, .volumeDown, .tv]
-
     private var presentation: KeymapPresentation {
-        KeymapPresentation.resolve(store: store, route: session.route, scope: session.initialScope)
+        KeymapPresentation.resolve(store: store, route: session.route, scope: session.scope)
     }
 
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 850
-            VStack(spacing: 16) {
+            VStack(spacing: compact ? 10 : 14) {
                 header
                 if session.pending != nil { pendingBar }
-                if compact {
-                    ScrollView {
-                        VStack(spacing: 16) {
+                if session.selection != nil {
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(spacing: 6) {
                             remoteBody
-                                .frame(width: 160, height: 420)
-                            if session.selection != nil {
-                                editor
-                            }
-                            HStack(alignment: .top, spacing: 12) {
-                                mappingColumn(leftButtons)
-                                mappingColumn(rightButtons)
-                            }
+                                .frame(maxHeight: .infinity)
+                            Text("点击按键切换").font(.caption).foregroundStyle(.secondary)
                         }
-                        .padding(4)
-                    }
-                } else {
-                    HStack(alignment: .center, spacing: 24) {
-                        ScrollView { mappingColumn(leftButtons).padding(4) }
-                            .frame(maxWidth: .infinity)
-                        remoteBody
-                            .frame(width: min(geometry.size.width * 0.19, 230),
-                                   height: min(max(geometry.size.height - 170, 1), 650))
-                        ScrollView {
-                            VStack(spacing: 12) {
-                                if session.selection != nil { editor }
-                                mappingColumn(rightButtons)
-                            }
-                            .padding(4)
-                        }
-                        .frame(maxWidth: .infinity)
+                        .frame(width: min(compact ? 132 : 210, geometry.size.width * 0.24))
+                        editor
                     }
                     .frame(maxHeight: .infinity)
+                } else {
+                    overview(width: geometry.size.width)
+                        .frame(maxHeight: .infinity)
                 }
                 footer
             }
-            .padding(compact ? 16 : 24)
+            .padding(compact ? 12 : 20)
         }
         .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -575,16 +607,43 @@ struct KeymapOverlayView: View {
         }
     }
 
+    private func overview(width: CGFloat) -> some View {
+        let remoteWidth = min(max(width * 0.16, 104), 200)
+        let count = KeymapOverlayLayout.overviewColumnCount(panelWidth: width)
+        let columns = Array(repeating: GridItem(.flexible(minimum: 116), spacing: 8, alignment: .top), count: count)
+        return HStack(alignment: .top, spacing: 12) {
+            remoteBody
+                .frame(width: remoteWidth)
+            ScrollView {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                    ForEach(RemoteButton.allCases) { button in mappingCard(button) }
+                }
+                .padding(2)
+            }
+        }
+    }
+
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("快捷映射控制台").font(.title2.weight(.semibold))
-                Text("\(presentation.appName) · \(presentation.scopeName)")
+                Text(session.scope == .global
+                     ? "通用映射 · 原始配置（应用模板可覆盖）"
+                     : "\(presentation.appName) · \(presentation.scopeName) · 生效映射")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
             Spacer()
+            if session.initialScope != .global {
+                HStack(spacing: 6) {
+                    Button("当前应用") { session.request(.scope(session.initialScope)) }
+                        .disabled(session.scope == session.initialScope || session.recording != nil || session.pending != nil)
+                    Button("通用映射") { session.request(.scope(.global)) }
+                        .disabled(session.scope == .global || session.recording != nil || session.pending != nil)
+                }
+                .buttonStyle(.bordered)
+            }
             Button(action: { session.request(.close) }) {
                 Image(systemName: "xmark.circle.fill").font(.title2)
             }
@@ -609,61 +668,51 @@ struct KeymapOverlayView: View {
     @ViewBuilder
     private var editor: some View {
         if let button = session.selection {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("\(button.displayName) · 编辑").font(.title3.weight(.semibold))
                     Spacer()
                     Button("总览") { session.request(.overview) }
                 }
-                if button == .microphone {
-                    Text("麦克风键为遥控器语音专用键。")
-                    Text("短按：无操作\n长按：遥控器语音输入")
-                        .foregroundStyle(.secondary)
-                } else {
-                    if session.initialScope != .global {
-                        HStack {
-                            Button("当前应用") { session.request(.scope(session.initialScope)) }
-                                .disabled(session.scope == session.initialScope || session.recording != nil)
-                            Button("通用映射") { session.request(.scope(.global)) }
-                                .disabled(session.scope == .global || session.recording != nil)
+                Text(session.scope == .global ? "修改范围：通用映射" : "修改范围：打开时的应用模板")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if button == .microphone {
+                            Text("麦克风键为遥控器语音专用键。")
+                            Text("短按：无操作\n长按：遥控器语音输入")
+                                .foregroundStyle(.secondary)
+                        } else if session.draft != nil {
+                            KeymapInlineEditor(session: session, button: button).id(button)
+                        } else {
+                            Text("当前模板不可编辑，请重新打开控制台。").foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.bordered)
                     }
-                    Text(session.scope == .global ? "修改范围：通用映射（可能被应用模板覆盖）" : "修改范围：打开时的当前应用模板")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if session.draft != nil {
-                        KeymapInlineEditor(session: session, button: button)
-                            .id(button)
-                        HStack {
-                            Button("恢复默认") { session.reset() }
-                            Spacer()
-                            Button("取消") { session.discard() }
-                            Button("保存") { session.save() }
-                                .buttonStyle(.borderedProminent)
-                        }
-                        .disabled(session.recording != nil || session.pending != nil)
-                    } else {
-                        Text("当前模板不可编辑，请重新打开控制台。").foregroundStyle(.secondary)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(2)
                 }
                 if let message = session.message {
                     Text(message).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if session.draft != nil {
+                    Divider()
+                    HStack {
+                        Button("恢复默认") { session.reset() }
+                        Spacer()
+                        Button("取消") { session.discard() }
+                        Button("保存") { session.save() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .disabled(session.recording != nil || session.pending != nil)
                 }
             }
             .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
         }
-    }
-
-    private func mappingColumn(_ buttons: [RemoteButton]) -> some View {
-        VStack(spacing: 8) {
-            ForEach(buttons) { button in
-                mappingCard(button)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private func mappingCard(_ button: RemoteButton) -> some View {
@@ -677,9 +726,9 @@ struct KeymapOverlayView: View {
         return Button {
             session.request(.select(button))
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Label(button.displayName, systemImage: symbolName(for: button))
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                 ForEach(lines) { line in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(line.gesture)
@@ -698,7 +747,7 @@ struct KeymapOverlayView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(10)
+            .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -784,7 +833,7 @@ struct KeymapOverlayView: View {
         HStack {
             Text(selectedButton.map { "已选择：\($0.displayName)" } ?? "点击遥控器按键或映射卡片")
             Spacer()
-            Text("再次触发快捷映射或按 Esc 关闭")
+            Text("再次触发或点击关闭 · 编辑时支持 Esc")
         }
         .font(.callout)
         .foregroundStyle(.secondary)
@@ -830,6 +879,8 @@ private struct KeymapInlineEditor: View {
                         clearButtonTitle: "清除",
                         initialTriggerMode: slot == .single ? (draft.binding.shortcutTriggerMode ?? .single) : .single,
                         inline: true,
+                        inlineSessionID: request.id,
+                        canStartCapture: { session.canStartRecording(request) },
                         onCancel: { session.cancelRecording(request) },
                         onClear: { session.finishRecording(request, binding: nil) },
                         onRecord: { chord, trigger in
@@ -888,8 +939,12 @@ private struct KeymapInlineEditor: View {
             if editable {
                 HStack {
                     Button("选择功能") {
-                        choosingSlot = choosingSlot == slot ? nil : slot
-                        search = ""
+                        if choosingSlot == slot {
+                            choosingSlot = nil
+                        } else if session.requestInputFocus() {
+                            choosingSlot = slot
+                            search = ""
+                        }
                     }
                     Button("录制快捷键") {
                         choosingSlot = nil

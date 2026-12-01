@@ -59,6 +59,7 @@ struct ShortcutCaptureStateMachine {
     private var pureModifierKeyCode: UInt16?
     private var pureModifierLabel: String?
     private var cancellationRequested = false
+    private var releaseOnlyCancellation = false
 
     init(
         initiallyHeldModifiers: KeyChord.Modifiers = [],
@@ -106,7 +107,8 @@ struct ShortcutCaptureStateMachine {
         }
     }
 
-    mutating func requestCancel() -> ShortcutCaptureDecision {
+    mutating func requestCancel(releaseOnly: Bool = false) -> ShortcutCaptureDecision {
+        releaseOnlyCancellation = releaseOnlyCancellation || releaseOnly
         guard phase != .inactive else {
             return decision(didStop: true)
         }
@@ -232,6 +234,9 @@ struct ShortcutCaptureStateMachine {
         switch input {
         case let .flagsChanged(keyCode, _, _, isDown):
             if isDown {
+                if releaseOnlyCancellation && !ownedModifierKeyCodes.contains(keyCode) {
+                    return decision()
+                }
                 ownedModifierKeyCodes.insert(keyCode)
                 capturedModifierKeyCodes.insert(keyCode)
                 return decision(shouldSuppress: true)
@@ -250,6 +255,10 @@ struct ShortcutCaptureStateMachine {
             return finishIfReady(shouldSuppress: true)
 
         case let .keyDown(keyCode, _, _, _):
+            if releaseOnlyCancellation {
+                let ownedPrimary = keyCode == primaryKeyCode && !primaryKeyReleased
+                return decision(shouldSuppress: ownedPrimary || ownedAdditionalKeyCodes.contains(keyCode))
+            }
             if keyCode != primaryKeyCode {
                 ownedAdditionalKeyCodes.insert(keyCode)
             }
@@ -257,6 +266,7 @@ struct ShortcutCaptureStateMachine {
 
         case let .keyUp(keyCode):
             if keyCode == primaryKeyCode {
+                if releaseOnlyCancellation && primaryKeyReleased { return decision() }
                 primaryKeyReleased = true
                 return finishIfReady(shouldSuppress: true)
             }
@@ -433,6 +443,7 @@ final class ShortcutCaptureMonitor {
     private let triggerModeProvider: TriggerModeProvider
     private let voiceCaptureEnabled: Bool
     private let cancelOnEscape: Bool
+    private let inlineSessionID: UUID?
     private var keyboardCancellationPending = false
     private let initialFlags: CGEventFlags
     private var stateMachine: ShortcutCaptureStateMachine
@@ -446,12 +457,14 @@ final class ShortcutCaptureMonitor {
         initiallyHeldFlags: CGEventFlags = [],
         triggerModeProvider: @escaping TriggerModeProvider,
         voiceCaptureEnabled: Bool = false,
-        cancelOnEscape: Bool = false
+        cancelOnEscape: Bool = false,
+        inlineSessionID: UUID? = nil
     ) {
         initialFlags = initiallyHeldFlags
         self.triggerModeProvider = triggerModeProvider
         self.voiceCaptureEnabled = voiceCaptureEnabled
         self.cancelOnEscape = cancelOnEscape
+        self.inlineSessionID = inlineSessionID
         stateMachine = ShortcutCaptureStateMachine(
             initiallyHeldModifiers: Self.modifiers(from: initiallyHeldFlags),
             initiallyHoldingFn: initiallyHeldFlags.contains(.maskSecondaryFn),
@@ -528,6 +541,21 @@ final class ShortcutCaptureMonitor {
         return false
     }
 
+    /// Interrupt only the overlay recorder belonging to this exact request.
+    /// Do not stop an unrelated Settings or voice recorder.
+    static func interruptInlineCapture(sessionID: UUID) {
+        ownerLock.lock()
+        let monitor = activeMonitor
+        ownerLock.unlock()
+        guard let monitor, monitor.inlineSessionID == sessionID else { return }
+        let decision = monitor.stateMachine.requestCancel(releaseOnly: true)
+        if decision.didStop {
+            monitor.stopInternal(notify: true)
+        } else {
+            monitor.drainRetain = monitor
+        }
+    }
+
     /// Called by the sheet after it disappears without an owned gesture.
     /// An active gesture is converted into a drain request instead of tearing
     /// down the tap and leaking its release edges.
@@ -554,7 +582,7 @@ final class ShortcutCaptureMonitor {
         var decision = stateMachine.handle(input)
         let isEscapeCancel: Bool
         if case let .keyDown(code, _, modifiers, isRepeat) = input {
-            isEscapeCancel = cancelOnEscape && !wasWaitingForNeutral
+            isEscapeCancel = cancelOnEscape && !wasWaitingForNeutral && decision.shouldSuppress
                 && code == 53 && modifiers.isEmpty && !isRepeat
         } else {
             isEscapeCancel = false
