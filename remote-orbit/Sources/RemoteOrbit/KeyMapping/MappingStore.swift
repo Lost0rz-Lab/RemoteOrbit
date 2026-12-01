@@ -73,6 +73,81 @@ private struct PersistedMappingConfiguration: Codable {
     var globalGestureProfiles: [RemoteButton: ButtonGestureProfile]?
 }
 
+/// Explicit editing identity; never resolve the current foreground app at save.
+enum MappingEditScope: Hashable {
+    case global
+    case app(bundleID: String, templateID: UUID)
+
+    var bundleID: String? {
+        if case let .app(bundleID, _) = self { return bundleID }
+        return nil
+    }
+}
+
+enum MappingEditPolicy {
+    static func actionCategories(for bundleID: String?) -> [ButtonActionCategory] {
+        let generic: [ButtonActionCategory] = [.navigation, .editing, .selection, .media, .system]
+        guard let bundleID else { return generic + [.applications] }
+        return AppTemplatePresetLibrary.exclusiveCategories(for: bundleID) + generic
+    }
+
+    static func permits(_ binding: ButtonBinding?, in scope: MappingEditScope) -> Bool {
+        guard let binding else { return true }
+        switch binding {
+        case .voiceKeyDefault: return false
+        case .shortcut: return true
+        case let .preset(action):
+            return action == .disabled || actionCategories(for: scope.bundleID).contains(action.category)
+        }
+    }
+}
+
+struct MappingButtonSnapshot: Equatable {
+    let scope: MappingEditScope
+    let button: RemoteButton
+    let binding: ButtonBinding
+    let profile: ButtonGestureProfile
+    let pinnedSlots: Set<GlobalMappingSlot>
+    let effectiveBinding: ButtonBinding
+    let effectiveProfile: ButtonGestureProfile
+
+    func canEdit(_ slot: GlobalMappingSlot) -> Bool {
+        button != .microphone && !pinnedSlots.contains(slot)
+    }
+}
+
+struct MappingButtonDraft: Equatable {
+    let original: MappingButtonSnapshot
+    var binding: ButtonBinding
+    var profile: ButtonGestureProfile
+
+    init(snapshot: MappingButtonSnapshot) {
+        original = snapshot
+        binding = snapshot.binding
+        profile = snapshot.profile
+    }
+
+    var isDirty: Bool {
+        binding != original.binding || profile != original.profile
+    }
+}
+
+enum MappingEditError: LocalizedError {
+    case staleTarget
+    case protectedSlot
+    case invalidAction
+    case unavailableConfiguration
+
+    var errorDescription: String? {
+        switch self {
+        case .staleTarget: return "映射或模板已更改，请重新打开此按键。"
+        case .protectedSlot: return "该手势由通用映射或语音专用规则控制，不能在此范围修改。"
+        case .invalidAction: return "当前功能或手势组合不适用于此映射范围。"
+        case .unavailableConfiguration: return "配置尚未就绪或存在读取错误，不能保存。"
+        }
+    }
+}
+
 final class MappingStore: ObservableObject {
     private static let storageKey = "RemoteOrbit.mappingConfiguration.v3"
     private static let legacyStorageKey = "RemoteOrbit.buttonBindings.v2"
@@ -606,6 +681,142 @@ final class MappingStore: ObservableObject {
         globallyPinnedSlots.contains(GlobalMappingKey(button: button, slot: slot))
     }
 
+    // MARK: - Scoped button editor transaction
+
+    /// Raw values are editable; effective values explain inherited global slots.
+    /// Only the active app template may be edited by the contextual console.
+    func buttonEditSnapshot(for button: RemoteButton, scope: MappingEditScope) -> MappingButtonSnapshot? {
+        let globalBinding = binding(for: button)
+        let globalProfile = gestureProfile(for: button)
+        switch scope {
+        case .global:
+            return MappingButtonSnapshot(
+                scope: scope, button: button, binding: globalBinding, profile: globalProfile,
+                pinnedSlots: [], effectiveBinding: globalBinding, effectiveProfile: globalProfile
+            )
+        case let .app(bundleID, templateID):
+            guard let template = activeTemplate(for: bundleID), template.id == templateID else { return nil }
+            let rawBinding = binding(for: button, templateID: templateID)
+            let rawProfile = gestureProfile(for: button, templateID: templateID)
+            let pins = Set(GlobalMappingSlot.allCases.filter { isGloballyPinned(button, slot: $0) })
+            return MappingButtonSnapshot(
+                scope: scope, button: button, binding: rawBinding, profile: rawProfile,
+                pinnedSlots: pins,
+                effectiveBinding: pins.contains(.single) ? globalBinding : rawBinding,
+                effectiveProfile: mergedGestureProfile(global: globalProfile, template: rawProfile, button: button)
+            )
+        }
+    }
+
+    func resetButtonDraft(_ draft: MappingButtonDraft) -> MappingButtonDraft {
+        var result = draft
+        let snapshot = draft.original
+        let button = snapshot.button
+        guard button != .microphone else { return result }
+        let preset: AppTemplatePreset?
+        if case let .app(bundleID, id) = snapshot.scope,
+           let template = template(withID: id) {
+            preset = AppTemplatePresetLibrary.all.first {
+                $0.appBundleIdentifier == bundleID && $0.templateName == template.templateName
+            }
+        } else {
+            preset = nil
+        }
+        let defaultBinding = preset?.bindings[button] ?? DefaultBindings.all[button] ?? .preset(.disabled)
+        let defaultProfile = preset?.gestureProfiles?[button] ?? .disabled
+        if snapshot.canEdit(.single) { result.binding = defaultBinding }
+        if snapshot.canEdit(.doubleTap) {
+            result.profile.doubleTap = defaultProfile.doubleTap
+            result.profile.doubleTapEnabled = defaultProfile.doubleTapEnabled
+        }
+        if snapshot.canEdit(.longPress) {
+            result.profile.longPress = defaultProfile.longPress
+            result.profile.longPressEnabled = defaultProfile.longPressEnabled
+            result.profile.longPressBehavior = defaultProfile.longPressBehavior
+        }
+        return result
+    }
+
+    /// Stage and persist before publishing. A failed write never changes the
+    /// in-memory mapping or compatibility mirror; no partial per-slot saves.
+    func commitButtonEdit(_ draft: MappingButtonDraft) throws {
+        guard hasLoaded, !isLoading, !isBatchingMutations, configurationWarning == nil else {
+            throw MappingEditError.unavailableConfiguration
+        }
+        let original = draft.original
+        let button = original.button
+        guard button != .microphone else { throw MappingEditError.protectedSlot }
+        guard buttonEditSnapshot(for: button, scope: original.scope) == original else {
+            throw MappingEditError.staleTarget
+        }
+        let singleChanged = draft.binding != original.binding
+        let doubleChanged = draft.profile.doubleTap != original.profile.doubleTap
+            || draft.profile.doubleTapEnabled != original.profile.doubleTapEnabled
+        let longChanged = draft.profile.longPress != original.profile.longPress
+            || draft.profile.longPressEnabled != original.profile.longPressEnabled
+            || draft.profile.longPressBehavior != original.profile.longPressBehavior
+        guard (!singleChanged || original.canEdit(.single)),
+              (!doubleChanged || original.canEdit(.doubleTap)),
+              (!longChanged || original.canEdit(.longPress)) else {
+            throw MappingEditError.protectedSlot
+        }
+        guard (!singleChanged || MappingEditPolicy.permits(draft.binding, in: original.scope)),
+              (!doubleChanged || MappingEditPolicy.permits(draft.profile.doubleTap, in: original.scope)),
+              (!longChanged || MappingEditPolicy.permits(draft.profile.longPress, in: original.scope)) else {
+            throw MappingEditError.invalidAction
+        }
+        if doubleChanged && draft.profile.doubleTapEnabled &&
+            draft.profile.doubleTap?.isUsableGestureAction != true {
+            throw MappingEditError.invalidAction
+        }
+        if longChanged && draft.profile.longPressEnabled &&
+            (draft.profile.longPress?.isUsableGestureAction != true || draft.profile.longPressBehavior == .none) {
+            throw MappingEditError.invalidAction
+        }
+        guard draft.isDirty else { return }
+        var candidateBinding = draft.binding
+        let effectiveProfile = original.scope == .global ? draft.profile :
+            mergedGestureProfile(global: gestureProfile(for: button), template: draft.profile, button: button)
+        if original.canEdit(.single), effectiveProfile.usesAdvancedGestures,
+           case let .shortcut(chord, .repeatWhileHeld) = candidateBinding {
+            candidateBinding = .shortcut(chord, trigger: .single)
+        }
+
+        var configuration = currentConfiguration()
+        switch original.scope {
+        case .global:
+            configuration.globalBindings[button] = candidateBinding
+            var profiles = configuration.globalGestureProfiles ?? [:]
+            profiles[button] = draft.profile == .disabled ? nil : draft.profile
+            configuration.globalGestureProfiles = profiles.isEmpty ? nil : profiles
+        case let .app(_, id):
+            guard let index = configuration.appTemplates.firstIndex(where: { $0.id == id }) else {
+                throw MappingEditError.staleTarget
+            }
+            configuration.appTemplates[index].bindings[button] = candidateBinding
+            var profiles = configuration.appTemplates[index].gestureProfiles ?? [:]
+            profiles[button] = draft.profile == .disabled ? nil : draft.profile
+            configuration.appTemplates[index].gestureProfiles = profiles.isEmpty ? nil : profiles
+        }
+        let data = try encodeConfiguration(configuration)
+        try FileManager.default.createDirectory(at: configurationFileURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try data.write(to: configurationFileURL, options: .atomic)
+
+        // The file is now canonical; suppress setter-triggered re-saves while
+        // publishing only the changed scope.
+        isBatchingMutations = true
+        defer { isBatchingMutations = false }
+        switch original.scope {
+        case .global:
+            bindings = configuration.globalBindings
+            globalGestureProfiles = configuration.globalGestureProfiles ?? [:]
+        case .app:
+            appTemplates = configuration.appTemplates
+        }
+        userDefaults.set(data, forKey: Self.storageKey)
+    }
+
     // MARK: - App 模板修改
 
     /// 新建模板。第一个模板自动成为该 App 的激活模板，后续模板需要手动激活。
@@ -1106,8 +1317,8 @@ final class MappingStore: ObservableObject {
         }
     }
 
-    private func encodedCurrentConfiguration() throws -> Data {
-        let configuration = PersistedMappingConfiguration(
+    private func currentConfiguration() -> PersistedMappingConfiguration {
+        PersistedMappingConfiguration(
             schemaVersion: Self.currentConfigurationSchemaVersion,
             globalBindings: bindings,
             globallyPinnedButtons: legacyGloballyPinnedButtons.sorted {
@@ -1126,6 +1337,13 @@ final class MappingStore: ObservableObject {
                 ? nil
                 : globalGestureProfiles
         )
+    }
+
+    private func encodedCurrentConfiguration() throws -> Data {
+        try encodeConfiguration(currentConfiguration())
+    }
+
+    private func encodeConfiguration(_ configuration: PersistedMappingConfiguration) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(configuration)

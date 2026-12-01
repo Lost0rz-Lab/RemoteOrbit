@@ -294,4 +294,94 @@ final class MappingStoreRoutingTests: XCTestCase {
             .preset(.t3ToggleSidebar)
         )
     }
+
+    private func withEditStore(_ body: (MappingStore, URL, UserDefaults) throws -> Void) throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RemoteOrbitEdit-\(UUID().uuidString)", isDirectory: true)
+        let file = root.appendingPathComponent("mapping.json")
+        let suite = "RemoteOrbitEdit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try body(MappingStore(configurationFileURL: file, userDefaults: defaults), file, defaults)
+    }
+
+    func testScopedEditPersistsAndCancelDoesNotWrite() throws {
+        try withEditStore { store, file, defaults in
+            let original = try XCTUnwrap(store.buttonEditSnapshot(for: .ok, scope: .global))
+            var draft = MappingButtonDraft(snapshot: original)
+            draft.binding = .preset(.copy)
+            draft.profile = ButtonGestureProfile(doubleTap: .preset(.paste), doubleTapEnabled: true)
+            let before = try Data(contentsOf: file)
+            XCTAssertEqual(store.binding(for: .ok), original.binding)
+            XCTAssertEqual(try Data(contentsOf: file), before)
+            try store.commitButtonEdit(draft)
+            XCTAssertEqual(store.binding(for: .ok), .preset(.copy))
+            let reloaded = MappingStore(configurationFileURL: file, userDefaults: defaults)
+            XCTAssertEqual(reloaded.binding(for: .ok), .preset(.copy))
+            XCTAssertEqual(reloaded.gestureProfile(for: .ok).doubleTap, .preset(.paste))
+        }
+    }
+
+    func testScopedEditRejectsPinnedSlotAndStaleTarget() throws {
+        try withEditStore { store, file, _ in
+            let bundleID = "com.example.EditTarget"
+            let id = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "A")
+            let scope = MappingEditScope.app(bundleID: bundleID, templateID: id)
+            store.setGlobalPinning(true, for: .ok, slot: .single)
+            let original = try XCTUnwrap(store.buttonEditSnapshot(for: .ok, scope: scope))
+            var draft = MappingButtonDraft(snapshot: original)
+            draft.binding = .preset(.copy)
+            let before = try Data(contentsOf: file)
+            XCTAssertThrowsError(try store.commitButtonEdit(draft))
+            XCTAssertEqual(try Data(contentsOf: file), before)
+            let replacement = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "B")
+            store.setActiveTemplate(replacement)
+            XCTAssertNil(store.buttonEditSnapshot(for: .ok, scope: scope))
+            XCTAssertThrowsError(try store.commitButtonEdit(draft))
+        }
+    }
+
+    func testScopedEditFailedWriteDoesNotPublish() throws {
+        try withEditStore { store, file, _ in
+            let original = try XCTUnwrap(store.buttonEditSnapshot(for: .ok, scope: .global))
+            var draft = MappingButtonDraft(snapshot: original)
+            draft.binding = .preset(.copy)
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            XCTAssertThrowsError(try store.commitButtonEdit(draft))
+            XCTAssertEqual(store.binding(for: .ok), original.binding)
+            XCTAssertEqual(store.gestureProfile(for: .ok), original.profile)
+        }
+    }
+
+    func testScopedEditCannotModifyMicrophone() throws {
+        try withEditStore { store, _, _ in
+            let original = try XCTUnwrap(store.buttonEditSnapshot(for: .microphone, scope: .global))
+            var draft = MappingButtonDraft(snapshot: original)
+            draft.binding = .preset(.copy)
+            XCTAssertThrowsError(try store.commitButtonEdit(draft))
+        }
+    }
+
+    func testScopedResetLeavesPinnedSingleAndUnrelatedSlotsUnchanged() throws {
+        try withEditStore { store, _, _ in
+            let bundleID = "com.example.Reset"
+            let id = store.addTemplate(appBundleIdentifier: bundleID, appName: "Target", templateName: "A")
+            store.setBinding(.preset(.copy), for: .ok, templateID: id)
+            store.setBinding(.preset(.paste), for: .home, templateID: id)
+            store.setGlobalPinning(true, for: .ok, slot: .single)
+            store.setGestureProfile(ButtonGestureProfile(doubleTap: .preset(.copy), doubleTapEnabled: true),
+                                    for: .ok, templateID: id)
+            let scope = MappingEditScope.app(bundleID: bundleID, templateID: id)
+            let snapshot = try XCTUnwrap(store.buttonEditSnapshot(for: .ok, scope: scope))
+            let reset = store.resetButtonDraft(MappingButtonDraft(snapshot: snapshot))
+            try store.commitButtonEdit(reset)
+            XCTAssertEqual(store.binding(for: .ok, templateID: id), .preset(.copy))
+            XCTAssertEqual(store.binding(for: .home, templateID: id), .preset(.paste))
+            XCTAssertEqual(store.gestureProfile(for: .ok, templateID: id), .disabled)
+        }
+    }
 }

@@ -1827,18 +1827,11 @@ struct SettingsView: View {
     // MARK: - Action picker structure (generic + strictly app-exclusive)
 
     static func orderedActionCategories(for scope: MappingScope) -> [ButtonActionCategory] {
-        let generic: [ButtonActionCategory] = [
-            .navigation,
-            .editing,
-            .selection,
-            .media,
-            .system,
-        ]
         switch scope {
         case .global:
-            return generic + [.applications]
+            return MappingEditPolicy.actionCategories(for: nil)
         case let .app(bundleID):
-            return AppTemplatePresetLibrary.exclusiveCategories(for: bundleID) + generic
+            return MappingEditPolicy.actionCategories(for: bundleID)
         }
     }
 
