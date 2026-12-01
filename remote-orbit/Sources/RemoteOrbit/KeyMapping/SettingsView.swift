@@ -2949,12 +2949,23 @@ struct ShortcutRecorderSheet: View {
                     Text("触发方式")
                         .font(inline ? .system(size: 15) : .caption)
                         .foregroundColor(.secondary)
-                    Picker("触发方式", selection: $triggerMode) {
-                        ForEach(ShortcutTriggerMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
+                    if inline {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(ShortcutTriggerMode.allCases) { mode in
+                                Button { triggerMode = mode } label: {
+                                    Label(mode.displayName, systemImage: "keyboard")
+                                }
+                                .buttonStyle(KeymapConsoleButtonStyle(prominent: triggerMode == mode))
+                            }
                         }
+                    } else {
+                        Picker("触发方式", selection: $triggerMode) {
+                            ForEach(ShortcutTriggerMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
                     Text(triggerMode.helpText)
                         .font(inline ? .system(size: 14) : .footnote)
                         .foregroundColor(.secondary)
@@ -2968,21 +2979,21 @@ struct ShortcutRecorderSheet: View {
             }
 
             if inline && !errorText.isEmpty && captureMonitor == nil {
-                Button("重试录制") { startMonitoring() }
+                Button { startMonitoring() } label: { Label("重试录制", systemImage: "arrow.clockwise") }
             }
             Text(inline ? "录制期间按 Esc 取消，完成后回到当前按键。" : "录制只在此窗口打开期间生效。")
                 .font(inline ? .system(size: 14) : .footnote)
                 .foregroundColor(.secondary)
 
             HStack {
-                Button(clearButtonTitle) { requestTermination(.clear) }
+                Button { requestTermination(.clear) } label: { Label(clearButtonTitle, systemImage: "eraser") }
                 Spacer()
-                Button("取消") { requestTermination(.cancel) }
+                Button { requestTermination(.cancel) } label: { Label("取消", systemImage: "xmark") }
             }
         }
         .font(inline ? .system(size: 18) : .body)
         .controlSize(inline ? .large : .regular)
-        .padding(inline ? 20 : 24)
+        .padding(inline ? 8 : 24)
         .frame(width: inline ? nil : 480)
         .onAppear { startMonitoring() }
         .onDisappear { stopMonitoring() }
@@ -3153,9 +3164,19 @@ private struct VoiceShortcutEditorSheet: View {
     }
 }
 
+func makeInlineVoiceShortcutRecorder(
+    sessionID: UUID, canStartCapture: @escaping () -> Bool,
+    onCancel: @escaping () -> Void, onRecord: @escaping (VoiceShortcutBinding) -> Void
+) -> some View {
+    VoiceShortcutRecorderSheet(onCancel: onCancel, onRecord: onRecord,
+                               inlineSessionID: sessionID, canStartCapture: canStartCapture)
+}
+
 private struct VoiceShortcutRecorderSheet: View {
     let onCancel: () -> Void
     let onRecord: (VoiceShortcutBinding) -> Void
+    var inlineSessionID: UUID? = nil
+    var canStartCapture: () -> Bool = { true }
 
     @State private var captureMonitor: ShortcutCaptureMonitor?
     @State private var preview = "请按下语音快捷键"
@@ -3191,27 +3212,32 @@ private struct VoiceShortcutRecorderSheet: View {
                 .foregroundStyle(.secondary)
 
             HStack {
-                Button("取消录制") { requestCancel() }
+                Button { requestCancel() } label: { Label("取消录制", systemImage: "xmark") }
                 Spacer()
-                Button("重新开始") { startMonitoring() }
+                Button { startMonitoring() } label: { Label("重新开始", systemImage: "arrow.clockwise") }
                     .disabled(captureMonitor?.isRunning == true)
             }
         }
-        .padding(24)
-        .frame(width: 500)
+        .padding(inlineSessionID == nil ? 24 : 8)
+        .frame(width: inlineSessionID == nil ? 500 : nil)
         .onAppear { startMonitoring() }
         .onDisappear { stopMonitoring() }
     }
 
     private func startMonitoring() {
         stopMonitoring()
+        guard captureMonitor == nil, canStartCapture() else {
+            errorText = "窗口未获得键盘焦点，无法开始录制。"
+            return
+        }
         pendingCancel = false
         preview = "请按下语音快捷键"
         errorText = ""
         let monitor = ShortcutCaptureMonitor(
             initiallyHeldFlags: CGEventSource.flagsState(.combinedSessionState),
             triggerModeProvider: { .single },
-            voiceCaptureEnabled: true
+            voiceCaptureEnabled: true,
+            inlineSessionID: inlineSessionID
         )
         monitor.onPreview = { preview = $0 }
         monitor.onError = { errorText = $0 }
@@ -3224,9 +3250,16 @@ private struct VoiceShortcutRecorderSheet: View {
                 errorText = error.localizedDescription
             }
         }
-        monitor.onVoiceCancel = onCancel
+        monitor.onVoiceCancel = {
+            pendingCancel = false
+            onCancel()
+        }
         monitor.onStopped = {
-            if pendingCancel { onCancel() }
+            captureMonitor = nil
+            if pendingCancel {
+                pendingCancel = false
+                onCancel()
+            }
         }
         captureMonitor = monitor
         if !monitor.start() { captureMonitor = nil }

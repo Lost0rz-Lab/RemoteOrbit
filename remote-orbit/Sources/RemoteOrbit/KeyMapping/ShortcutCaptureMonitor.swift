@@ -597,7 +597,8 @@ final class ShortcutCaptureMonitor {
         } else {
             isEscapeCancel = false
         }
-        if (voiceCaptureEnabled && Self.isVoiceCancelInput(input)) || isEscapeCancel {
+        if (voiceCaptureEnabled && Self.isVoiceCancelInput(input)
+            && (inlineSessionID == nil || decision.shouldSuppress)) || isEscapeCancel {
             let cancellation = stateMachine.requestCancel(releaseOnly: inlineSessionID != nil)
             keyboardCancellationPending = true
             if !cancellation.didStop { retainForDrain() }
@@ -676,7 +677,10 @@ final class ShortcutCaptureMonitor {
                 let keyboardCancelled = self.keyboardCancellationPending
                 self.keyboardCancellationPending = false
                 self.stopInternal(notify: false)
-                if keyboardCancelled { self.onKeyboardCancel() }
+                if keyboardCancelled {
+                    if self.voiceCaptureEnabled { self.onVoiceCancel() }
+                    else { self.onKeyboardCancel() }
+                }
                 self.onStopped()
             } else {
                 self.retainForDrain()

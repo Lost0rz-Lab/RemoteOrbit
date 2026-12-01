@@ -377,4 +377,23 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertEqual(store.templates(for: bundleID).count, 1)
         }
     }
+
+    func testVoiceRecordingIdentityBlocksNavigationAndRejectsStaleCompletion() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.microphone))
+            session.voiceEditing = true
+            session.startVoiceRecording()
+            let id = try XCTUnwrap(session.voiceRecordingID)
+            session.request(.select(.ok))
+            XCTAssertEqual(session.selection, .microphone)
+            session.interruptRecording()
+            XCTAssertNil(session.voiceRecordingID)
+            XCTAssertFalse(session.finishVoiceRecording(id))
+            XCTAssertTrue(session.voiceEditing)
+            session.voiceEditing = false
+            session.request(.select(.ok))
+            XCTAssertEqual(session.selection, .ok)
+        }
+    }
 }

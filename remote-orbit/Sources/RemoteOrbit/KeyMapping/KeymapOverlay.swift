@@ -294,6 +294,13 @@ final class KeymapOverlaySession: ObservableObject {
     @Published var pending: KeymapEditorTransition?
     @Published private(set) var recording: KeymapRecordingRequest?
     @Published private(set) var lastRecordingSlot: GlobalMappingSlot?
+    @Published private(set) var voiceRecordingID: UUID?
+    @Published var voiceEditing = false
+    @Published var voiceApplying = false
+
+    var blocksNavigation: Bool {
+        recording != nil || voiceRecordingID != nil || voiceEditing || voiceApplying
+    }
     @Published var message: String?
     @Published private(set) var feedback: KeymapFeedback = .info
     private let store: MappingStore
@@ -315,8 +322,8 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     func request(_ transition: KeymapEditorTransition) {
-        guard recording == nil else {
-            message = "请先完成或取消快捷键录制。"
+        guard !blocksNavigation else {
+            message = "请先完成或取消当前录制或语音快捷键编辑。"
             return
         }
         guard pending == nil else { return }
@@ -428,7 +435,32 @@ final class KeymapOverlaySession: ObservableObject {
         recording == request && hasInputFocus()
     }
 
+    func startVoiceRecording() {
+        guard selection == .microphone, voiceEditing, !voiceApplying,
+              voiceRecordingID == nil, recording == nil, requestInputFocus() else { return }
+        voiceRecordingID = UUID()
+        message = nil
+    }
+
+    func canStartVoiceRecording(_ id: UUID) -> Bool {
+        voiceRecordingID == id && hasInputFocus()
+    }
+
+    @discardableResult
+    func finishVoiceRecording(_ id: UUID) -> Bool {
+        guard voiceRecordingID == id else { return false }
+        voiceRecordingID = nil
+        releaseInputFocus()
+        return true
+    }
+
     func interruptRecording() {
+        if let id = voiceRecordingID {
+            voiceRecordingID = nil
+            ShortcutCaptureMonitor.interruptInlineCapture(sessionID: id)
+            feedback = .info
+            message = "已中断语音快捷键录制，草稿仍保留。"
+        }
         guard let request = recording else { return }
         // Invalidate the request before monitor teardown: onStopped can
         // synchronously complete a pending clear/cancel callback.
@@ -652,7 +684,14 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
 struct KeymapOverlayView: View {
     @ObservedObject var store: MappingStore
     @ObservedObject var session: KeymapOverlaySession
-    @ObservedObject private var voice = VoiceShortcutPresentation.shared
+    @ObservedObject private var voice: VoiceShortcutPresentation
+
+    init(store: MappingStore, session: KeymapOverlaySession,
+         voice: VoiceShortcutPresentation = .shared) {
+        self.store = store
+        self.session = session
+        self.voice = voice
+    }
 
     private var selectedButton: RemoteButton? { session.selection }
     private var presentation: KeymapPresentation {
@@ -702,7 +741,7 @@ struct KeymapOverlayView: View {
         }
         .onExitCommand {
             if session.pending != nil { session.pending = nil }
-            else if session.recording != nil { session.message = "请先取消录制。" }
+            else if session.blocksNavigation { session.message = "请先完成或取消当前编辑。" }
             else if session.selection != nil { session.request(.overview) }
             else { session.request(.close) }
         }
@@ -721,6 +760,11 @@ struct KeymapOverlayView: View {
             .onChange(of: session.selection) { selected in
                 if let selected, buttons.contains(selected) {
                     DispatchQueue.main.async { proxy.scrollTo(selected, anchor: .top) }
+                }
+            }
+            .onChange(of: session.voiceRecordingID) { id in
+                if id != nil, buttons.contains(.microphone) {
+                    DispatchQueue.main.async { proxy.scrollTo(RemoteButton.microphone, anchor: .top) }
                 }
             }
             .onChange(of: session.recording) { request in
@@ -774,18 +818,18 @@ struct KeymapOverlayView: View {
                     Label("当前应用", systemImage: "app")
                 }
                 .buttonStyle(KeymapConsoleButtonStyle(prominent: session.scope == session.initialScope))
-                .disabled(session.recording != nil || session.pending != nil)
+                .disabled(session.blocksNavigation || session.pending != nil)
             } else if session.route.bundleIdentifier != nil {
                 Button { session.request(.createApplication) } label: {
                     Label("添加应用映射", systemImage: "plus.app")
                 }
-                .disabled(session.recording != nil || session.pending != nil)
+                .disabled(session.blocksNavigation || session.pending != nil)
             }
             Button { session.request(.scope(.global)) } label: {
                 Label("通用映射", systemImage: "globe")
             }
             .buttonStyle(KeymapConsoleButtonStyle(prominent: session.scope == .global))
-            .disabled(session.recording != nil || session.pending != nil)
+            .disabled(session.blocksNavigation || session.pending != nil)
         }
     }
 
@@ -979,12 +1023,12 @@ struct KeymapOverlayView: View {
                 if session.draft != nil {
                     Button { session.reset() } label: { Label("恢复默认", systemImage: "arrow.counterclockwise") }
                         .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
-                        .disabled(session.recording != nil || session.pending != nil)
+                        .disabled(session.blocksNavigation || session.pending != nil)
                     Button { session.discard() } label: { Label("取消", systemImage: "xmark") }
                         .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
-                        .disabled(session.recording != nil || session.pending != nil)
+                        .disabled(session.blocksNavigation || session.pending != nil)
                     Button { session.save() } label: { Label("保存", systemImage: "checkmark") }
-                        .disabled(session.recording != nil || session.pending != nil)
+                        .disabled(session.blocksNavigation || session.pending != nil)
                 }
             }
         }
@@ -1077,11 +1121,13 @@ private struct KeymapInlineEditor: View {
                 if !editable {
                     Label("通用锁定", systemImage: "lock.fill").font(.system(size: 14)).foregroundStyle(KeymapConsolePalette.secondary)
                 }
-                Toggle("启用", isOn: Binding(
-                    get: { enabled(slot, draft: session.draft ?? draft) },
-                    set: { session.setEnabled($0, for: slot) }
-                ))
-                .toggleStyle(.checkbox)
+                Button {
+                    session.setEnabled(!enabled(slot, draft: draft), for: slot)
+                } label: {
+                    Label(enabled(slot, draft: draft) ? "已启用" : "已关闭",
+                          systemImage: enabled(slot, draft: draft) ? "checkmark.circle.fill" : "circle")
+                }
+                .buttonStyle(KeymapConsoleButtonStyle(prominent: enabled(slot, draft: draft)))
                 .disabled(!editable || session.pending != nil)
             }
             Text(binding?.displayName ?? "未配置")
@@ -1089,7 +1135,7 @@ private struct KeymapInlineEditor: View {
                 .fixedSize(horizontal: false, vertical: true)
             if editable {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { slotActions(slot) }
+                    HStack(spacing: 8) { slotActions(slot) }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 8) { slotActions(slot) }
                 }
                 .disabled(session.pending != nil)
@@ -1104,7 +1150,7 @@ private struct KeymapInlineEditor: View {
                     }
                 }
                 if slot == .longPress, enabled(slot, draft: draft) {
-                    HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Button { session.setLongBehavior(.triggerOnce) } label: {
                             Label("触发一次", systemImage: "1.circle")
                         }
@@ -1226,8 +1272,15 @@ private struct KeymapInlineEditor: View {
 private struct KeymapVoiceEditor: View {
     @ObservedObject var session: KeymapOverlaySession
     @ObservedObject var voice: VoiceShortcutPresentation
-    @State private var applying = false
+    @State private var draft: VoiceShortcutEntry?
+    @State private var baseline: VoiceShortcutSnapshot?
+    @State private var deleting: VoiceShortcutEntry?
     @State private var error: String?
+    @State private var success: String?
+
+    private var unavailable: Bool {
+        session.voiceApplying || voice.readOnlyReason != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1236,41 +1289,178 @@ private struct KeymapVoiceEditor: View {
             Text("短按：无操作\n长按约 300ms：直接遥控器语音")
                 .font(.system(size: 15))
                 .foregroundStyle(KeymapConsolePalette.secondary)
-            ForEach(voice.snapshot.entries) { entry in
-                let active = entry.id == voice.snapshot.activeEntryID
-                Button {
-                    var proposed = voice.snapshot
-                    proposed.activeEntryID = entry.id
-                    apply(proposed)
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(entry.displayName, systemImage: active ? "checkmark.circle.fill" : "circle")
-                        Text(entry.binding.sideDescription).font(.system(size: 14))
-                        if active { Text("当前使用").font(.system(size: 14, weight: .semibold)) }
+            if let id = session.voiceRecordingID {
+                makeInlineVoiceShortcutRecorder(
+                    sessionID: id,
+                    canStartCapture: { session.canStartVoiceRecording(id) },
+                    onCancel: { session.finishVoiceRecording(id) },
+                    onRecord: { binding in
+                        guard session.finishVoiceRecording(id) else { return }
+                        draft?.binding = binding
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                )
+                .id(id)
+            } else if let entry = draft {
+                draftEditor(entry)
+            } else if let entry = deleting {
+                Label("删除 \(entry.displayName)？", systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { confirmDelete(entry) } label: { Label("确认删除", systemImage: "trash") }
+                    .disabled(unavailable)
+                Button { cancelEdit() } label: { Label("取消", systemImage: "xmark") }
+                    .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+                    .disabled(session.voiceApplying)
+            } else {
+                ForEach(voice.snapshot.entries) { entry in
+                    entryRow(entry)
                 }
-                .buttonStyle(KeymapConsoleButtonStyle(prominent: active))
-                .disabled(applying || active || voice.readOnlyReason != nil)
+                Button {
+                    beginEdit(VoiceShortcutEntry(displayName: "自定义语音快捷键",
+                                                   binding: .pureModifier(.leftOption)))
+                } label: { Label("添加语音快捷键", systemImage: "plus.circle") }
+                    .disabled(unavailable)
             }
             if let reason = voice.readOnlyReason {
                 Text(reason.localizedDescription).foregroundStyle(.orange)
             }
-            if let error { Text(error).foregroundStyle(.red) }
-            Text("切换语音快捷键不改变麦克风键的固定长按行为，也不随应用映射切换。")
+            if let error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+            if let success { Label(success, systemImage: "checkmark.circle").foregroundStyle(KeymapConsolePalette.primary) }
+            Text("快捷键选择全局有效；不改变麦克风键的固定长按语音行为。")
                 .font(.system(size: 14))
                 .foregroundStyle(KeymapConsolePalette.secondary)
         }
     }
 
-    private func apply(_ proposed: VoiceShortcutSnapshot) {
-        applying = true
+    private func entryRow(_ entry: VoiceShortcutEntry) -> some View {
+        let active = entry.id == voice.snapshot.activeEntryID
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                guard !active else { return }
+                var proposed = voice.snapshot
+                proposed.activeEntryID = entry.id
+                apply(proposed, closeEditor: false)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(entry.displayName, systemImage: active ? "checkmark.circle.fill" : "circle")
+                    Text(entry.binding.sideDescription).font(.system(size: 14))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if active { Text("当前使用").font(.system(size: 14, weight: .semibold)) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(KeymapConsoleButtonStyle(prominent: active))
+            .disabled(unavailable)
+            HStack(spacing: 8) {
+                Button { beginEdit(entry) } label: { Label("编辑", systemImage: "pencil") }
+                Button {
+                    baseline = voice.snapshot
+                    deleting = entry
+                    session.voiceEditing = true
+                    error = nil
+                    success = nil
+                } label: { Label("删除", systemImage: "trash") }
+                    .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+                    .disabled(voice.snapshot.entries.count <= 1)
+            }
+            .disabled(unavailable)
+        }
+        .padding(10)
+        .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func draftEditor(_ entry: VoiceShortcutEntry) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("编辑语音快捷键", systemImage: "pencil")
+                .font(.system(size: 20, weight: .semibold))
+            TextField("名称", text: Binding(
+                get: { draft?.displayName ?? "" },
+                set: { draft?.displayName = $0 }
+            ))
+            .textFieldStyle(.plain)
+            .padding(10)
+            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+            .onTapGesture { session.requestInputFocus() }
+            Text(entry.binding.sideDescription)
+                .font(.system(size: 18, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            Button { session.startVoiceRecording() } label: { Label("录制快捷键", systemImage: "keyboard") }
+                .disabled(unavailable)
+            HStack(spacing: 8) {
+                Button { cancelEdit() } label: { Label("取消", systemImage: "xmark") }
+                    .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+                    .disabled(session.voiceApplying)
+                Button { saveEdit() } label: { Label("保存", systemImage: "checkmark") }
+                    .disabled(unavailable)
+            }
+        }
+    }
+
+    private func beginEdit(_ entry: VoiceShortcutEntry) {
+        guard !unavailable, session.requestInputFocus() else { return }
+        baseline = voice.snapshot
+        draft = entry
+        session.voiceEditing = true
         error = nil
+        success = nil
+    }
+
+    private func cancelEdit() {
+        guard !session.voiceApplying, session.voiceRecordingID == nil else { return }
+        draft = nil
+        deleting = nil
+        baseline = nil
+        session.voiceEditing = false
+        session.releaseInputFocus()
+        error = nil
+    }
+
+    private func saveEdit() {
+        guard let draft, let baseline else { return }
+        guard baseline == voice.snapshot else {
+            error = "语音快捷键配置已被其他入口修改，请取消后重新编辑。"
+            return
+        }
+        do {
+            let proposed = try VoiceShortcutStore.replacingEntry(draft, in: baseline)
+            apply(proposed, closeEditor: true)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func confirmDelete(_ entry: VoiceShortcutEntry) {
+        guard let baseline, baseline == voice.snapshot else {
+            error = "语音快捷键配置已变化，请取消后重试。"
+            return
+        }
+        do {
+            let replacement = baseline.activeEntryID == entry.id
+                ? baseline.entries.first(where: { $0.id != entry.id })?.id : nil
+            let proposed = try VoiceShortcutStore.deletingEntry(id: entry.id, from: baseline,
+                                                                 replacementActiveID: replacement)
+            apply(proposed, closeEditor: true)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func apply(_ proposed: VoiceShortcutSnapshot, closeEditor: Bool) {
+        guard !unavailable else { return }
+        session.releaseInputFocus()
+        session.voiceApplying = true
+        error = nil
+        success = nil
         voice.updateSnapshot(proposed) { result in
             DispatchQueue.main.async {
-                applying = false
-                if result != .applied && result != .unchanged {
-                    error = "语音快捷键切换未完成（按住、收尾或运行时不可用）；当前配置保持不变。"
+                session.voiceApplying = false
+                switch result {
+                case .applied, .unchanged:
+                    if closeEditor { cancelEdit() }
+                    success = "语音快捷键已更新"
+                case .busy, .busyActiveHold:
+                    error = "语音键仍在按住，请松开后重试。"
+                case .busyReleaseDrain:
+                    error = "语音输出仍在收尾，请稍后重试。"
+                case .locked:
+                    error = "语音快捷键运行时锁定，请重启后重试。"
+                case .failed:
+                    error = "语音快捷键应用或回读失败，未确认保存。"
                 }
             }
         }
