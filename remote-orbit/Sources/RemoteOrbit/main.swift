@@ -5848,6 +5848,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) ?? "none"
             diagnosticLogger.startRun(fields: runStartFields)
         }
+        bindVoiceShortcutPresentation()
         _ = restoreVoiceTriggerRuntime()
         if diagnosticsEnabled {
             let sourceHead = Bundle.main.object(
@@ -6623,6 +6624,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showKeymapConsole() {
+        bindVoiceShortcutPresentation()
         keymapOverlayController.show(store: mappingStore, permitsKeyboardFocus: { [weak self] in
             self?.keymapMayAcquireKeyboardFocus == true
         })
@@ -6927,11 +6929,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openSettingsWindow(route: .voiceShortcuts)
     }
 
-    private func openSettingsWindow(route: SettingsEntryRoute) {
+    /// Bind the single global configuration authority independently of which
+    /// UI opens first. A default presentation callback is deliberately locked.
+    private func bindVoiceShortcutPresentation() {
         voiceShortcutPresentation.updateSnapshot = { [weak self] snapshot, completion in
             self?.updateVoiceShortcutSnapshot(snapshot, completion: completion)
                 ?? completion(.locked)
         }
+    }
+
+    private func openSettingsWindow(route: SettingsEntryRoute) {
+        bindVoiceShortcutPresentation()
         SettingsWindow.open(
             store: mappingStore,
             route: route,

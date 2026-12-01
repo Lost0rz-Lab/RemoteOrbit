@@ -356,9 +356,12 @@ final class KeymapOverlayTests: XCTestCase {
 
     func testCenteredLayoutCoversEveryRemoteButtonExactlyOnce() {
         let combined = KeymapOverlayLayout.leftButtons + KeymapOverlayLayout.rightButtons
-        XCTAssertEqual(combined.count, RemoteButton.allCases.count)
-        XCTAssertEqual(Set(combined), Set(RemoteButton.allCases))
+        let expected = RemoteButton.allCases.filter { $0 != .power }
+        XCTAssertEqual(combined.count, expected.count)
+        XCTAssertEqual(Set(combined), Set(expected))
+        XCTAssertEqual(KeymapOverlayLayout.leftButtons.count, KeymapOverlayLayout.rightButtons.count)
         XCTAssertTrue(KeymapOverlayLayout.rightButtons.contains(.microphone))
+        XCTAssertFalse(combined.contains(.power))
     }
 
     func testCreateApplicationCopiesGlobalGesturesAndChangesScopeOnlyAfterExplicitRequest() throws {
@@ -396,6 +399,38 @@ final class KeymapOverlayTests: XCTestCase {
             session.voiceEditing = false
             session.request(.select(.ok))
             XCTAssertEqual(session.selection, .ok)
+        }
+    }
+
+    func testMapWidthIsCappedAndEditorDoesNotChangeColumnGeometry() {
+        let normal = KeymapOverlayLayout.centeredWidths(panelWidth: 1120)
+        let wide = KeymapOverlayLayout.centeredWidths(panelWidth: 1920)
+        XCTAssertEqual(normal.side, wide.side, accuracy: 0.01)
+        XCTAssertEqual(normal.remote, wide.remote, accuracy: 0.01)
+        XCTAssertEqual(normal.gap, wide.gap)
+        XCTAssertGreaterThan(wide.padding, normal.padding)
+        XCTAssertLessThanOrEqual(KeymapOverlayLayout.editorWidth(sideWidth: wide.side, availableWidth: 1120), 480)
+    }
+
+    func testLeaderEndpointsUsePhysicalRemoteCoordinatesAtMultipleScales() {
+        let original = CGRect(x: 200, y: 100, width: 160, height: 420)
+        let larger = CGRect(x: 400, y: 200, width: 320, height: 840)
+        for button in KeymapOverlayLayout.leftButtons + KeymapOverlayLayout.rightButtons {
+            let first = KeymapOverlayLayout.remoteAnchor(for: button, in: original)
+            let second = KeymapOverlayLayout.remoteAnchor(for: button, in: larger)
+            XCTAssertTrue(original.contains(first))
+            XCTAssertTrue(larger.contains(second))
+            XCTAssertEqual(second.x, first.x * 2, accuracy: 0.001)
+            XCTAssertEqual(second.y, first.y * 2, accuracy: 0.001)
+        }
+    }
+
+    func testPowerCannotEnterContextualEditor() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.power))
+            XCTAssertNil(session.selection)
+            XCTAssertNil(session.draft)
         }
     }
 }

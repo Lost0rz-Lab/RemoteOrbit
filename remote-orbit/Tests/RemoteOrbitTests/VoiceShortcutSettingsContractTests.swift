@@ -97,4 +97,20 @@ final class VoiceShortcutSettingsContractTests: XCTestCase {
             encoding: .utf8
         )
     }
+
+    func testVoiceUpdateAuthorityIsBoundBeforeEitherUIIsOpened() throws {
+        let main = try source("Sources/RemoteOrbit/main.swift")
+        let launch = try XCTUnwrap(main.range(of: "func applicationDidFinishLaunching("))
+        let restore = try XCTUnwrap(main.range(of: "_ = restoreVoiceTriggerRuntime()", range: launch.upperBound..<main.endIndex))
+        let bind = try XCTUnwrap(main.range(of: "bindVoiceShortcutPresentation()", range: launch.upperBound..<restore.lowerBound))
+        XCTAssertLessThan(bind.lowerBound, restore.lowerBound)
+        let console = try XCTUnwrap(main.range(of: "private func showKeymapConsole()"))
+        let show = try XCTUnwrap(main.range(of: "keymapOverlayController.show", range: console.upperBound..<main.endIndex))
+        XCTAssertTrue(main[console.upperBound..<show.lowerBound].contains("bindVoiceShortcutPresentation()"))
+        let authority = try XCTUnwrap(main.range(of: "private func bindVoiceShortcutPresentation()"))
+        let settings = try XCTUnwrap(main.range(of: "private func openSettingsWindow(", range: authority.upperBound..<main.endIndex))
+        let binding = main[authority.upperBound..<settings.lowerBound]
+        XCTAssertTrue(binding.contains("voiceShortcutPresentation.updateSnapshot"))
+        XCTAssertTrue(binding.contains("self?.updateVoiceShortcutSnapshot"))
+    }
 }
