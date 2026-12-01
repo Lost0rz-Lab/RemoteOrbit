@@ -439,6 +439,7 @@ final class ShortcutCaptureMonitor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var drainRetain: ShortcutCaptureMonitor?
+    private var captureGeneration: UInt64 = 0
     private(set) var isRunning = false
 
     init(
@@ -470,6 +471,8 @@ final class ShortcutCaptureMonitor {
             return false
         }
 
+        captureGeneration &+= 1
+        keyboardCancellationPending = false
         stateMachine.reset(
             initiallyHeldModifiers: Self.modifiers(from: initialFlags),
             initiallyHoldingFn: initialFlags.contains(.maskSecondaryFn)
@@ -577,8 +580,9 @@ final class ShortcutCaptureMonitor {
             return decision.shouldSuppress ? nil : Unmanaged.passUnretained(event)
         }
 
+        let generation = captureGeneration
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isRunning, self.captureGeneration == generation else { return }
             if decision.didStop {
                 self.stopInternal(notify: false)
             }
@@ -629,6 +633,7 @@ final class ShortcutCaptureMonitor {
         runLoopSource = nil
         eventTap = nil
         isRunning = false
+        captureGeneration &+= 1
         Self.ownerLock.lock()
         if Self.activeMonitor === self { Self.activeMonitor = nil }
         Self.ownerLock.unlock()

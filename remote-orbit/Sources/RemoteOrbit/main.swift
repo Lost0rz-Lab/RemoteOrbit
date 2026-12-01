@@ -6197,6 +6197,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hidMonitor.onButtonEdgeSuppressed = { [weak self] button, isDown in
             if isDown {
                 self?.mappingStore.cancelPress(for: button)
+            } else {
+                self?.keymapInvocationGate.release(button)
             }
             print(
                 "[HID] debounce suppressed: \(button.displayName) "

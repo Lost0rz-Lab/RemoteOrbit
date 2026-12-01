@@ -2308,12 +2308,10 @@ struct SettingsView: View {
            profile.longPressBehavior == .none {
             profile.longPressBehavior = .triggerOnce
         }
-        if enabled,
-           let chordBinding = currentBinding(for: selectedButton) as ButtonBinding?,
-           case let .shortcut(chord, trigger) = chordBinding,
-           trigger == .repeatWhileHeld,
-           profile.usesAdvancedGestures {
-            setCurrentBinding(.shortcut(chord, trigger: .single), for: selectedButton)
+        if enabled {
+            let current = currentBinding(for: selectedButton)
+            let normalized = MappingEditPolicy.normalizedSingleBinding(current, profile: profile)
+            if normalized != current { setCurrentBinding(normalized, for: selectedButton) }
         }
         setCurrentGestureProfile(profile, for: selectedButton)
     }
@@ -2345,11 +2343,9 @@ struct SettingsView: View {
             setting: binding,
             for: slot
         )
-        if profile.usesAdvancedGestures,
-           case let .shortcut(chord, trigger) = currentBinding(for: button),
-           trigger == .repeatWhileHeld {
-            setCurrentBinding(.shortcut(chord, trigger: .single), for: button)
-        }
+        let current = currentBinding(for: button)
+        let normalized = MappingEditPolicy.normalizedSingleBinding(current, profile: profile)
+        if normalized != current { setCurrentBinding(normalized, for: button) }
         setCurrentGestureProfile(profile, for: button)
     }
 
@@ -2990,10 +2986,14 @@ struct ShortcutRecorderSheet: View {
         .frame(width: inline ? nil : 480)
         .onAppear { startMonitoring() }
         .onDisappear { stopMonitoring() }
+        .onExitCommand {
+            if inline { requestTermination(.cancel) }
+        }
     }
 
     private func startMonitoring() {
         stopMonitoring()
+        guard captureMonitor == nil else { return }
         preview = "请按下快捷键"
         errorText = ""
 

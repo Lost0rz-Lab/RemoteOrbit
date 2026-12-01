@@ -85,6 +85,13 @@ enum MappingEditScope: Hashable {
 }
 
 enum MappingEditPolicy {
+    static func normalizedSingleBinding(_ binding: ButtonBinding, profile: ButtonGestureProfile) -> ButtonBinding {
+        if profile.usesAdvancedGestures, case let .shortcut(chord, .repeatWhileHeld) = binding {
+            return .shortcut(chord, trigger: .single)
+        }
+        return binding
+    }
+
     static func actionCategories(for bundleID: String?) -> [ButtonActionCategory] {
         let generic: [ButtonActionCategory] = [.navigation, .editing, .selection, .media, .system]
         guard let bundleID else { return generic + [.applications] }
@@ -785,9 +792,8 @@ final class MappingStore: ObservableObject {
         var candidateBinding = draft.binding
         let effectiveProfile = original.scope == .global ? draft.profile :
             mergedGestureProfile(global: gestureProfile(for: button), template: draft.profile, button: button)
-        if original.canEdit(.single), effectiveProfile.usesAdvancedGestures,
-           case let .shortcut(chord, .repeatWhileHeld) = candidateBinding {
-            candidateBinding = .shortcut(chord, trigger: .single)
+        if original.canEdit(.single) {
+            candidateBinding = MappingEditPolicy.normalizedSingleBinding(candidateBinding, profile: effectiveProfile)
         }
 
         var configuration = currentConfiguration()

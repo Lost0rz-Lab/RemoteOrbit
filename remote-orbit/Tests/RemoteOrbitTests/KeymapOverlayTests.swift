@@ -248,4 +248,33 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertNil(session.recording)
         }
     }
+
+    func testSingleDisableAndReenablePreservesUnsavedNewChoice() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.ok))
+            session.setBinding(.preset(.copy), for: .single)
+            session.setEnabled(false, for: .single)
+            XCTAssertEqual(session.draft?.binding, .preset(.disabled))
+            session.setEnabled(true, for: .single)
+            XCTAssertEqual(session.draft?.binding, .preset(.copy))
+            XCTAssertNotEqual(store.binding(for: .ok), .preset(.copy))
+        }
+    }
+
+    func testPendingTransitionCannotBeOverwrittenOrEdited() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.ok))
+            session.setBinding(.preset(.copy), for: .single)
+            session.request(.select(.back))
+            session.request(.close)
+            session.setBinding(.preset(.paste), for: .single)
+            XCTAssertEqual(session.pending, .select(.back))
+            XCTAssertEqual(session.draft?.binding, .preset(.copy))
+            session.save()
+            XCTAssertEqual(session.selection, .back)
+            XCTAssertEqual(store.binding(for: .ok), .preset(.copy))
+        }
+    }
 }

@@ -229,6 +229,7 @@ final class KeymapOverlaySession: ObservableObject {
     @Published private(set) var recording: KeymapRecordingRequest?
     @Published var message: String?
     private let store: MappingStore
+    private var lastEnabledSingleBinding: ButtonBinding?
     var onClose: () -> Void = {}
 
     init(store: MappingStore, route: ApplicationRouteSnapshot) {
@@ -247,6 +248,7 @@ final class KeymapOverlaySession: ObservableObject {
             message = "请先完成或取消快捷键录制。"
             return
         }
+        guard pending == nil else { return }
         if case let .select(button) = transition, button == selection { return }
         if case let .scope(target) = transition, target == scope { return }
         if draft?.isDirty == true {
@@ -274,11 +276,15 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     func reload() {
+        lastEnabledSingleBinding = nil
         guard let selection, selection != .microphone else {
             draft = nil
             return
         }
         draft = store.buttonEditSnapshot(for: selection, scope: scope).map { MappingButtonDraft(snapshot: $0) }
+        if let binding = draft?.binding, binding.isUsableGestureAction {
+            lastEnabledSingleBinding = binding
+        }
         if draft == nil { message = "原模板已不再生效，请关闭并重新打开控制台。" }
     }
 
@@ -308,8 +314,11 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     func reset() {
-        guard let draft, recording == nil else { return }
-        self.draft = store.resetButtonDraft(draft)
+        guard let draft, recording == nil, pending == nil else { return }
+        var reset = store.resetButtonDraft(draft)
+        normalize(&reset)
+        self.draft = reset
+        lastEnabledSingleBinding = reset.binding.isUsableGestureAction ? reset.binding : nil
         message = nil
     }
 
@@ -332,10 +341,11 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     func setBinding(_ value: ButtonBinding?, for slot: GlobalMappingSlot) {
-        guard var draft, draft.original.canEdit(slot) else { return }
+        guard pending == nil, var draft, draft.original.canEdit(slot) else { return }
         switch slot {
         case .single:
             draft.binding = value ?? .preset(.disabled)
+            lastEnabledSingleBinding = draft.binding.isUsableGestureAction ? draft.binding : nil
         case .doubleTap:
             draft.profile.doubleTap = value
             draft.profile.doubleTapEnabled = value?.isUsableGestureAction == true
@@ -351,13 +361,15 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     func setEnabled(_ enabled: Bool, for slot: GlobalMappingSlot) {
-        guard var draft, draft.original.canEdit(slot) else { return }
+        guard pending == nil, recording == nil, var draft, draft.original.canEdit(slot) else { return }
+        message = nil
         switch slot {
         case .single:
-            if !enabled { draft.binding = .preset(.disabled) }
-            else {
-                let previous = draft.original.binding
-                if previous.isUsableGestureAction { draft.binding = previous }
+            if !enabled {
+                if draft.binding.isUsableGestureAction { lastEnabledSingleBinding = draft.binding }
+                draft.binding = .preset(.disabled)
+            } else {
+                if let previous = lastEnabledSingleBinding { draft.binding = previous }
                 else {
                     let fallback = DefaultBindings.all[draft.original.button] ?? .preset(.disabled)
                     draft.binding = fallback
@@ -383,13 +395,13 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     func setLongBehavior(_ behavior: ButtonLongPressBehavior) {
-        guard var draft, draft.original.canEdit(.longPress) else { return }
+        guard pending == nil, recording == nil, var draft, draft.original.canEdit(.longPress) else { return }
         draft.profile.longPressBehavior = behavior
         self.draft = draft
     }
 
     func setSingleTrigger(_ trigger: ShortcutTriggerMode) {
-        guard var draft, draft.original.canEdit(.single),
+        guard pending == nil, recording == nil, var draft, draft.original.canEdit(.single),
               case let .shortcut(chord, _) = draft.binding else { return }
         draft.binding = .shortcut(chord, trigger: trigger)
         normalize(&draft)
@@ -407,9 +419,9 @@ final class KeymapOverlaySession: ObservableObject {
     }
 
     private func normalize(_ draft: inout MappingButtonDraft) {
-        if draft.original.canEdit(.single), effectiveProfile(draft).usesAdvancedGestures,
-           case let .shortcut(chord, .repeatWhileHeld) = draft.binding {
-            draft.binding = .shortcut(chord, trigger: .single)
+        if draft.original.canEdit(.single) {
+            draft.binding = MappingEditPolicy.normalizedSingleBinding(draft.binding, profile: effectiveProfile(draft))
+            if draft.binding.isUsableGestureAction { lastEnabledSingleBinding = draft.binding }
         }
     }
 }
@@ -522,11 +534,11 @@ struct KeymapOverlayView: View {
                             .frame(width: min(geometry.size.width * 0.19, 230),
                                    height: min(max(geometry.size.height - 170, 1), 650))
                         ScrollView {
-                            if session.selection != nil {
-                                editor.padding(4)
-                            } else {
-                                mappingColumn(rightButtons).padding(4)
+                            VStack(spacing: 12) {
+                                if session.selection != nil { editor }
+                                mappingColumn(rightButtons)
                             }
+                            .padding(4)
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -544,7 +556,9 @@ struct KeymapOverlayView: View {
                 .allowsHitTesting(false)
         }
         .onExitCommand {
-            if session.recording != nil {
+            if session.pending != nil {
+                session.pending = nil
+            } else if session.recording != nil {
                 session.message = "请先取消录制。"
             } else if session.selection != nil {
                 session.request(.overview)
@@ -838,7 +852,7 @@ private struct KeymapInlineEditor: View {
     private func enabled(_ slot: GlobalMappingSlot, draft: MappingButtonDraft) -> Bool {
         let profile = session.effectiveProfile(draft)
         switch slot {
-        case .single: return slotBinding(slot, draft: draft)?.isDisabled == false
+        case .single: return slotBinding(slot, draft: draft)?.isUsableGestureAction == true
         case .doubleTap: return profile.doubleTapEnabled
         case .longPress: return profile.longPressEnabled
         }
@@ -878,7 +892,7 @@ private struct KeymapInlineEditor: View {
                 }
                 .controlSize(.small)
                 .disabled(session.pending != nil)
-                if slot == .single, case .shortcut = binding, !session.effectiveProfile(draft).usesAdvancedGestures {
+                if slot == .single, let binding, case .shortcut = binding, !session.effectiveProfile(draft).usesAdvancedGestures {
                     Picker("触发方式", selection: Binding(
                         get: { session.draft?.binding.shortcutTriggerMode ?? .single },
                         set: { session.setSingleTrigger($0) }
@@ -906,6 +920,7 @@ private struct KeymapInlineEditor: View {
         }
         .padding(10)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .disabled(session.pending != nil)
     }
 
     private func actionList(_ slot: GlobalMappingSlot) -> some View {

@@ -199,8 +199,8 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
     case cycleAppWindows
     case missionControl
     case toggleFullScreen
-    /// Opens a read-only controller-shaped view of the mappings that are
-    /// active for the current foreground application.
+    /// Opens the interactive controller-shaped map of effective mappings
+    /// for the captured foreground application.
     case inspectCurrentKeymap
     case openFloatTabs
     case openCodex
