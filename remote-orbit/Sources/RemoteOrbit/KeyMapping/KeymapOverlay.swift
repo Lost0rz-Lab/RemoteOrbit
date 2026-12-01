@@ -619,7 +619,7 @@ struct KeymapOverlayView: View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 850
             VStack(spacing: compact ? 14 : 20) {
-                header
+                header(compact: compact)
                 if session.pending != nil { pendingBar }
                 if session.selection != nil {
                     HStack(alignment: .top, spacing: 24) {
@@ -685,32 +685,41 @@ struct KeymapOverlayView: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("快捷映射控制台").font(.system(size: 28, weight: .semibold))
-                Text(session.scope == .global
-                     ? "\(presentation.appName) · 通用映射（应用模板可覆盖）"
-                     : "\(presentation.appName) · \(presentation.scopeName) · 生效映射")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            if session.initialScope != .global {
-                HStack(spacing: 6) {
-                    Button("当前应用") { session.request(.scope(session.initialScope)) }
-                        .disabled(session.scope == session.initialScope || session.recording != nil || session.pending != nil)
-                    Button("通用映射") { session.request(.scope(.global)) }
-                        .disabled(session.scope == .global || session.recording != nil || session.pending != nil)
+    private func header(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("快捷映射控制台").font(.system(size: 28, weight: .semibold))
+                    Text(session.scope == .global
+                         ? "\(presentation.appName) · 通用映射（应用模板可覆盖）"
+                         : "\(presentation.appName) · \(presentation.scopeName) · 生效映射")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.bordered)
+                Spacer(minLength: 12)
+                if !compact { scopeControls }
+                Button(action: { session.request(.close) }) {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 26))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭快捷映射")
             }
-            Button(action: { session.request(.close) }) {
-                Image(systemName: "xmark.circle.fill").font(.title2)
+            if compact { scopeControls }
+        }
+    }
+
+    @ViewBuilder
+    private var scopeControls: some View {
+        if session.initialScope != .global {
+            HStack(spacing: 12) {
+                Button("当前应用") { session.request(.scope(session.initialScope)) }
+                    .disabled(session.scope == session.initialScope || session.recording != nil || session.pending != nil)
+                Button("通用映射") { session.request(.scope(.global)) }
+                    .disabled(session.scope == .global || session.recording != nil || session.pending != nil)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭快捷映射")
+            .buttonStyle(.bordered)
         }
     }
 
@@ -741,30 +750,30 @@ struct KeymapOverlayView: View {
                     .foregroundStyle(.secondary)
                 Divider()
                 ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if button == .microphone {
-                            Text("麦克风键为遥控器语音专用键。")
-                            Text("短按：无操作\n长按：遥控器语音输入")
-                                .foregroundStyle(.secondary)
-                        } else if session.draft != nil {
-                            KeymapInlineEditor(session: session, button: button).id(button)
-                        } else {
-                            Text("当前模板不可编辑，请重新打开控制台。").foregroundStyle(.secondary)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if button == .microphone {
+                                Text("麦克风键为遥控器语音专用键。")
+                                Text("短按：无操作\n长按：遥控器语音输入")
+                                    .foregroundStyle(.secondary)
+                            } else if session.draft != nil {
+                                KeymapInlineEditor(session: session, button: button).id(button)
+                            } else {
+                                Text("当前模板不可编辑，请重新打开控制台。").foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(4)
+                        .id("editor-top")
+                    }
+                    .id(button)
+                    .onChange(of: session.recording) { request in
+                        if request != nil {
+                            proxy.scrollTo("editor-top", anchor: .top)
+                        } else if let slot = session.lastRecordingSlot {
+                            DispatchQueue.main.async { proxy.scrollTo(slot, anchor: .top) }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(4)
-                    .id("editor-top")
-                }
-                .id(button)
-                .onChange(of: session.recording) { request in
-                    if request != nil {
-                        proxy.scrollTo("editor-top", anchor: .top)
-                    } else if let slot = session.lastRecordingSlot {
-                        DispatchQueue.main.async { proxy.scrollTo(slot, anchor: .top) }
-                    }
-                }
                 }
                 if session.recording != nil {
                     Label("正在录入 · 完成后返回当前手势", systemImage: "keyboard")

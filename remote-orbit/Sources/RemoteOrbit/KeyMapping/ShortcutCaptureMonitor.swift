@@ -585,10 +585,10 @@ final class ShortcutCaptureMonitor {
             return Unmanaged.passUnretained(event)
         }
 
-        guard let input = Self.input(type: type, event: event) else {
+        let wasWaitingForNeutral = stateMachine.phase == .waitingForNeutral
+        guard let input = Self.input(type: type, event: event, awaitingNeutral: wasWaitingForNeutral) else {
             return Unmanaged.passUnretained(event)
         }
-        let wasWaitingForNeutral = stateMachine.phase == .waitingForNeutral
         var decision = stateMachine.handle(input)
         let isEscapeCancel: Bool
         if case let .keyDown(code, _, modifiers, isRepeat) = input {
@@ -720,7 +720,8 @@ final class ShortcutCaptureMonitor {
 
     private static func input(
         type: CGEventType,
-        event: CGEvent
+        event: CGEvent,
+        awaitingNeutral: Bool
     ) -> ShortcutCaptureInput? {
         if event.getIntegerValueField(.eventSourceUserData) == KeyInjector.syntheticMarker {
             return .synthetic
@@ -747,7 +748,8 @@ final class ShortcutCaptureMonitor {
                 keyCode: keyCode,
                 modifier: info.modifier,
                 label: info.label,
-                isDown: modifierIsDown(keyCode: keyCode, flags: event.flags, mask: info.mask)
+                isDown: modifierIsDown(keyCode: keyCode, flags: event.flags, mask: info.mask,
+                                       awaitingNeutral: awaitingNeutral)
             )
         default:
             return nil
@@ -758,9 +760,11 @@ final class ShortcutCaptureMonitor {
     /// device-dependent side bits when present; otherwise use physical state.
     static func modifierIsDown(
         keyCode: UInt16, flags: CGEventFlags, mask: CGEventFlags,
+        awaitingNeutral: Bool = false,
         physicalKeyDown: (UInt16) -> Bool = { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
     ) -> Bool {
         guard flags.contains(mask) else { return false }
+        if awaitingNeutral { return true }
         let sides: (this: UInt64, both: UInt64)
         switch keyCode {
         case 54: sides = (0x10, 0x18)

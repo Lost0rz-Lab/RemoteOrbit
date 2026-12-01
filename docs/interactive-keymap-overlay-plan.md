@@ -97,3 +97,5 @@ Earlier card typography (16/15/13pt) and 8pt padding/spacing were too dense. New
 ## R4 input lifecycle closure
 
 Cancelled modifier-only drains now wait for every owned key; inline cancel uses release-only draining, including Escape. Side-specific modifier conversion checks device-dependent flags with physical-state fallback. Inline lost-release recovery checks physical neutrality every two seconds only while cancelled/draining; no forced release or commit, existing Settings and voice recovery policies remain unchanged. Four new regression methods across R4/R5 plus strengthened width/typography assertions. Prior CI 46586714972 passed at f23e977; new HEAD requires fresh CI and Mac visual/input acceptance.
+
+Final source check: narrow panels put scope controls on a separate row, close target is at least 44pt; waiting-for-neutral uses aggregate modifier state until both sides are physically released, then per-side conversion applies to owned events. Added regression for opposite-side pre-held modifiers. CI and real-device acceptance remain pending at new HEAD.

@@ -349,4 +349,19 @@ final class ShortcutCaptureMonitorTests: XCTestCase {
         XCTAssertTrue(ShortcutCaptureMonitor.modifierIsDown(keyCode: 61, flags: both, mask: .maskAlternate))
         XCTAssertFalse(ShortcutCaptureMonitor.modifierIsDown(keyCode: 61, flags: .maskAlternate, mask: .maskAlternate, physicalKeyDown: { _ in false }))
     }
+
+    func testPreheldOppositeModifierKeepsRecorderWaitingForNeutral() {
+        let leftStillDown = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
+        var machine = ShortcutCaptureStateMachine(initiallyHeldModifiers: .command)
+        let rightRelease = ShortcutCaptureMonitor.modifierIsDown(
+            keyCode: 54, flags: leftStillDown, mask: .maskCommand, awaitingNeutral: true
+        )
+        let first = machine.handle(modifierInput(54, isDown: rightRelease))
+        XCTAssertEqual(first.phase, .waitingForNeutral)
+        XCTAssertFalse(first.shouldSuppress)
+        let lastRelease = ShortcutCaptureMonitor.modifierIsDown(
+            keyCode: 55, flags: [], mask: .maskCommand, awaitingNeutral: true
+        )
+        XCTAssertEqual(machine.handle(modifierInput(55, isDown: lastRelease)).phase, .armed)
+    }
 }
