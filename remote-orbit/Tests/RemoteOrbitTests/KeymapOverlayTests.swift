@@ -33,7 +33,8 @@ final class KeymapOverlayTests: XCTestCase {
             return root.subviews.lazy.compactMap { descendant($0, id) }.first
         }
         for state in states {
-            for action in ["语音", "遥控器语音输入 · 较长的动作名称"] {
+            for action in ["语音", "遥控器语音输入 · 较长的动作名称",
+                           String(repeating: "超长动作名称", count: 20)] {
                 let content = hud.makeContent(button: .microphone, gesture: "长按", action: action, state: state)
                 content.layoutSubtreeIfNeeded()
                 let row = try XCTUnwrap(descendant(content, "hud-title-row"))
@@ -54,7 +55,9 @@ final class KeymapOverlayTests: XCTestCase {
                 XCTAssertEqual(detail.alignment, .center)
                 XCTAssertEqual(title.font?.pointSize, 18)
                 XCTAssertEqual(detail.font?.pointSize, 16)
-                XCTAssertTrue(detail.stringValue.contains(state.title))
+                XCTAssertTrue(detail.stringValue.hasSuffix(state.title))
+                XCTAssertEqual(detail.lineBreakMode, .byTruncatingMiddle)
+                XCTAssertLessThanOrEqual(detailRect.width, content.bounds.width - 32 + 1)
             }
         }
     }

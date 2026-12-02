@@ -359,6 +359,13 @@ struct UnifiedSettingsView: View {
         workspaceCard(title: "关于与本地数据", symbolName: "info.circle") {
             Text(ProductIdentity.name + " · " + ProductIdentity.versionLabel)
                 .font(.system(size: 18, weight: .semibold))
+            if let sourceHead = Bundle.main.object(forInfoDictionaryKey: "RemoteOrbitDiagnosticSourceHead") as? String,
+               !sourceHead.isEmpty {
+                Text("Git SHA: " + sourceHead)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text("Bundle ID: " + ProductIdentity.bundleIdentifier)
             Text("音频设备：RemoteOrbit Mic 2ch")
             Text("配置、语音快捷键、日志和调试录音保存在本机。")
@@ -842,6 +849,7 @@ struct UnifiedSettingsView: View {
                 Text("首次安装或音频设备没有出现在系统中时，可在这里重新安装组件。macOS 会弹出管理员授权对话框，现有驱动会先保留为带时间戳的备份。")
                     .font(.system(size: 14))
                     .foregroundStyle(KeymapConsolePalette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .id(installationRefreshID)
@@ -852,20 +860,32 @@ struct UnifiedSettingsView: View {
         value: String,
         color: Color
     ) -> some View {
-        HStack(spacing: 8) {
+        let heading = HStack(spacing: 8) {
             Circle()
                 .fill(color)
                 .frame(width: 7, height: 7)
             Text(label)
                 .foregroundStyle(KeymapConsolePalette.secondary)
-            Spacer()
-            Text(value)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(color)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
         }
+        let status = Text(value)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(color)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                heading
+                Spacer(minLength: 8)
+                status
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 5) {
+                heading
+                status
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 15)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func beginInstallationRepair() {

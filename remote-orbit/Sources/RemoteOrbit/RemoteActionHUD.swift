@@ -149,6 +149,7 @@ final class RemoteActionHUD {
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         title.font = .systemFont(ofSize: 18, weight: .semibold)
         title.textColor = NSColor.white.withAlphaComponent(0.96)
+        title.usesSingleLineMode = true
         title.lineBreakMode = .byTruncatingTail
 
         let detail = NSTextField(labelWithString: "\(action) · \(state.title)")
@@ -157,7 +158,9 @@ final class RemoteActionHUD {
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.font = .systemFont(ofSize: 16, weight: .medium)
         detail.textColor = state.color.withAlphaComponent(0.92)
-        detail.lineBreakMode = .byTruncatingTail
+        detail.usesSingleLineMode = true
+        // Keep the final state visible when an unusually long action is elided.
+        detail.lineBreakMode = .byTruncatingMiddle
 
         let row = NSStackView(views: [marker, title])
         row.orientation = .horizontal
