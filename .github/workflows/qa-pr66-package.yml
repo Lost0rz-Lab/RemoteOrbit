@@ -1,4 +1,4 @@
-name: RemoteOrbit PR66 Unified Settings QA package
+name: RemoteOrbit PR66 Settings Closure and HUD QA package
 on:
   push:
     branches: ['qa/pr66-keymap-c1b3878']
@@ -13,12 +13,12 @@ jobs:
       - name: Checkout audited source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 396dee273bf0e2aa0b02e2147e7ad67d3848fbb0
+          ref: acf7e3db17208af3ce4f4a07ce9b8a16bc77d26e
           persist-credentials: false
       - name: Build and verify app without installation
         shell: bash
         env:
-          EXPECTED_HEAD: 396dee273bf0e2aa0b02e2147e7ad67d3848fbb0
+          EXPECTED_HEAD: acf7e3db17208af3ce4f4a07ce9b8a16bc77d26e
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -39,14 +39,14 @@ jobs:
           [[ "$ARCHS" == 'arm64 x86_64' || "$ARCHS" == 'x86_64 arm64' ]]
           mkdir -p "$RUNNER_TEMP/remoteorbit-qa"
           OUT="$RUNNER_TEMP/remoteorbit-qa"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/RemoteOrbit-PR66-396dee2-debug.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/RemoteOrbit-PR66-acf7e3d-debug.app.zip"
           printf 'Source: %s\nArchitectures: %s\nBundle: com.lost0rz.RemoteOrbit\nConfiguration: Debug (Swift 6.3.3 release optimizer crash)\nSigning: ad-hoc; not notarized\nPurpose: local QA only; no driver installation\n' "$EXPECTED_HEAD" "$ARCHS" > "$OUT/BUILD-INFO.txt"
-          (cd "$OUT"; shasum -a 256 RemoteOrbit-PR66-396dee2-debug.app.zip > SHA256SUMS)
+          (cd "$OUT"; shasum -a 256 RemoteOrbit-PR66-acf7e3d-debug.app.zip > SHA256SUMS)
           cat "$OUT/BUILD-INFO.txt" "$OUT/SHA256SUMS"
       - name: Upload QA candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: RemoteOrbit-PR66-396dee2-QA-Debug
+          name: RemoteOrbit-PR66-acf7e3d-QA-Debug
           path: ${{ runner.temp }}/remoteorbit-qa/
           if-no-files-found: error
           retention-days: 7
