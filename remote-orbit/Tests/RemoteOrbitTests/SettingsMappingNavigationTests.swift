@@ -188,8 +188,8 @@ final class SettingsMappingNavigationTests: XCTestCase {
                         "DiagnosticExporter().export", "InstallationRepair.reinstallBundledAudioDriver",
                         "InstallationRepair.reinstallBundledVirtualHIDStack", "updateBundledHIDHelperDaemon",
                         "store.importConfiguration", "store.exportCurrentConfiguration",
-                        "store.setActiveTemplate", "store.applyTemplatePreset", "store.deleteTemplate",
-                        "store.resetTemplate", "store.resetAll"] {
+                        "store.activateTemplateForSettings", "store.applyPresetForSettings", "store.deleteTemplateForSettings",
+                        "store.resetTemplateForSettings", "store.resetGlobalForSettings"] {
             XCTAssertTrue(view.contains(feature), "Missing unified settings route: \(feature)")
         }
     }

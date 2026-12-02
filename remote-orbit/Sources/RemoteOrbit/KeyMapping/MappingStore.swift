@@ -872,23 +872,7 @@ final class MappingStore: ObservableObject {
                 configuration.appTemplates[index].gestureProfiles = profiles.isEmpty ? nil : profiles
             }
         }
-        let data = try encodeConfiguration(configuration)
-        try FileManager.default.createDirectory(at: configurationFileURL.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
-        try data.write(to: configurationFileURL, options: .atomic)
-
-        // The file is now canonical; suppress setter-triggered re-saves while
-        // publishing only the changed scope.
-        isBatchingMutations = true
-        defer { isBatchingMutations = false }
-        switch original.scope {
-        case .global:
-            bindings = configuration.globalBindings
-            globalGestureProfiles = configuration.globalGestureProfiles ?? [:]
-        case .app:
-            appTemplates = configuration.appTemplates
-        }
-        userDefaults.set(data, forKey: Self.storageKey)
+        try persistAndPublish(configuration)
     }
 
     /// Explicit creation from the captured foreground app. Clone both
@@ -911,16 +895,130 @@ final class MappingStore: ObservableObject {
             id = template.id
         }
         configuration.activeTemplateIDs[bundleID] = id
+        try persistAndPublish(configuration)
+        return id
+    }
+
+    // MARK: - Transactional settings operations
+    // The interactive console uses these throwing operations exclusively.
+    // Persist before publishing; no change to in-flight physical press snapshots.
+    private func editConfiguration<T>(_ mutation: (inout PersistedMappingConfiguration) throws -> T) throws -> T {
+        guard hasLoaded, !isLoading, !isBatchingMutations, configurationWarning == nil else {
+            throw MappingEditError.unavailableConfiguration
+        }
+        var candidate = currentConfiguration()
+        let result = try mutation(&candidate)
+        try persistAndPublish(candidate)
+        return result
+    }
+
+    private func persistAndPublish(_ configuration: PersistedMappingConfiguration) throws {
         let data = try encodeConfiguration(configuration)
         try FileManager.default.createDirectory(at: configurationFileURL.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try data.write(to: configurationFileURL, options: .atomic)
         isBatchingMutations = true
         defer { isBatchingMutations = false }
-        appTemplates = configuration.appTemplates
-        activeTemplateIDs = configuration.activeTemplateIDs
+        apply(configuration)
         userDefaults.set(data, forKey: Self.storageKey)
-        return id
+    }
+
+    @discardableResult
+    func createTemplateForSettings(bundleID: String, appName: String, name: String) throws -> UUID {
+        try editConfiguration { candidate in
+            guard !bundleID.isEmpty else { throw MappingEditError.invalidAction }
+            let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let template = AppMappingTemplate(appBundleIdentifier: bundleID, appName: appName,
+                templateName: clean.isEmpty ? "默认模板" : clean,
+                bindings: candidate.globalBindings, gestureProfiles: candidate.globalGestureProfiles)
+            candidate.appTemplates.append(template)
+            candidate.activeTemplateIDs = Self.repairedActiveTemplateIDs(candidate.activeTemplateIDs,
+                                                                         templates: candidate.appTemplates)
+            return template.id
+        }
+    }
+
+    func activateTemplateForSettings(_ id: UUID) throws {
+        try editConfiguration { candidate in
+            guard let template = candidate.appTemplates.first(where: { $0.id == id }),
+                  !template.appBundleIdentifier.isEmpty else { throw MappingEditError.staleTarget }
+            candidate.activeTemplateIDs[template.appBundleIdentifier] = id
+        }
+    }
+
+    @discardableResult
+    func applyPresetForSettings(_ presetID: String, bundleID: String, appName: String) throws -> UUID {
+        try editConfiguration { candidate in
+            guard let preset = AppTemplatePresetLibrary.preset(id: presetID),
+                  preset.appBundleIdentifier == bundleID else { throw MappingEditError.staleTarget }
+            let name = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let index = candidate.appTemplates.firstIndex {
+                $0.appBundleIdentifier == bundleID && $0.templateName == preset.templateName
+            }
+            let template = AppMappingTemplate(id: index.map { candidate.appTemplates[$0].id } ?? UUID(),
+                appBundleIdentifier: bundleID, appName: name.isEmpty ? preset.appName : name,
+                templateName: preset.templateName, bindings: preset.bindings, gestureProfiles: preset.gestureProfiles)
+            if let index { candidate.appTemplates[index] = template }
+            else { candidate.appTemplates.append(template) }
+            candidate.activeTemplateIDs[bundleID] = template.id
+            return template.id
+        }
+    }
+
+    func resetTemplateForSettings(_ id: UUID) throws {
+        try editConfiguration { candidate in
+            guard let index = candidate.appTemplates.firstIndex(where: { $0.id == id }) else {
+                throw MappingEditError.staleTarget
+            }
+            let template = candidate.appTemplates[index]
+            let preset = AppTemplatePresetLibrary.all.first {
+                $0.appBundleIdentifier == template.appBundleIdentifier && $0.templateName == template.templateName
+            }
+            candidate.appTemplates[index].bindings = preset?.bindings ?? DefaultBindings.all
+            candidate.appTemplates[index].gestureProfiles = preset?.gestureProfiles
+        }
+    }
+
+    func deleteTemplateForSettings(_ id: UUID) throws {
+        try editConfiguration { candidate in
+            guard let index = candidate.appTemplates.firstIndex(where: { $0.id == id }) else {
+                throw MappingEditError.staleTarget
+            }
+            candidate.appTemplates.remove(at: index)
+            candidate.activeTemplateIDs = Self.repairedActiveTemplateIDs(candidate.activeTemplateIDs,
+                                                                         templates: candidate.appTemplates)
+        }
+    }
+
+    func resetGlobalForSettings() throws {
+        try editConfiguration { candidate in
+            candidate.globalBindings = DefaultBindings.all
+            candidate.globalGestureProfiles = nil
+            candidate.globallyPinnedSlots = Array(Self.defaultGloballyPinnedSlots)
+            candidate.globallyPinnedButtons = Array(Self.defaultGloballyPinnedButtons)
+        }
+    }
+
+    func setPinForSettings(_ pinned: Bool, button: RemoteButton, slot: GlobalMappingSlot) throws {
+        guard button != .microphone, button != .power else { throw MappingEditError.protectedSlot }
+        try editConfiguration { candidate in
+            var pins = Set(candidate.globallyPinnedSlots ?? [])
+            let key = GlobalMappingKey(button: button, slot: slot)
+            if pinned { pins.insert(key) } else { pins.remove(key) }
+            candidate.globallyPinnedSlots = pins.sorted {
+                if $0.button.rawValue != $1.button.rawValue { return $0.button.rawValue < $1.button.rawValue }
+                return $0.slot.rawValue < $1.slot.rawValue
+            }
+            candidate.globallyPinnedButtons = RemoteButton.allCases.filter { button in
+                GlobalMappingSlot.allCases.allSatisfy { pins.contains(GlobalMappingKey(button: button, slot: $0)) }
+            }
+        }
+    }
+
+    func setScrollForSettings(_ value: Int) throws {
+        let clamped = Self.clampedScrollLinesPerStep(value)
+        guard clamped != scrollLinesPerStep else { return }
+        try editConfiguration { $0.scrollLinesPerStep = clamped }
     }
 
     // MARK: - App 模板修改
@@ -1276,13 +1374,43 @@ final class MappingStore: ObservableObject {
         with decoded: PersistedMappingConfiguration,
         source: String
     ) throws {
-        isLoading = true
-        apply(decoded)
-        hasLoaded = true
-        ensureBuiltInTemplates()
-        isLoading = false
+        guard hasLoaded, !isLoading, !isBatchingMutations else { throw MappingEditError.unavailableConfiguration }
+        var candidate = decoded
+        candidate.schemaVersion = Self.currentConfigurationSchemaVersion
+        candidate.globalBindings = Self.mergedBindings(candidate.globalBindings)
+        candidate.scrollLinesPerStep = Self.clampedScrollLinesPerStep(candidate.scrollLinesPerStep ?? Self.defaultScrollLinesPerStep)
+        candidate.appTemplates = candidate.appTemplates.map {
+            var template = $0
+            template.bindings = Self.mergedBindings(template.bindings)
+            return template
+        }
+        let pins = candidate.globallyPinnedSlots.map(Set.init) ?? candidate.globallyPinnedButtons.map { buttons in
+            Set(buttons.flatMap { button in GlobalMappingSlot.allCases.map { GlobalMappingKey(button: button, slot: $0) } })
+        } ?? Self.defaultGloballyPinnedSlots
+        candidate.globallyPinnedSlots = Array(pins)
+        candidate.globallyPinnedButtons = RemoteButton.allCases.filter { button in
+            GlobalMappingSlot.allCases.allSatisfy { pins.contains(GlobalMappingKey(button: button, slot: $0)) }
+        }
+        // Preserve the existing import migration behavior without mutating live state.
+        if let preset = AppTemplatePresetLibrary.preset(id: "codex.default"),
+           !candidate.appTemplates.contains(where: { $0.appBundleIdentifier == preset.appBundleIdentifier && $0.templateName == preset.templateName }) {
+            candidate.appTemplates.append(AppMappingTemplate(appBundleIdentifier: preset.appBundleIdentifier,
+                appName: preset.appName, templateName: preset.templateName,
+                bindings: preset.bindings, gestureProfiles: preset.gestureProfiles))
+        }
+        for presetID in AppTemplatePresetLibrary.defaultPresetIDs {
+            guard let preset = AppTemplatePresetLibrary.preset(id: presetID),
+                  NSWorkspace.shared.urlForApplication(withBundleIdentifier: preset.appBundleIdentifier) != nil,
+                  !candidate.appTemplates.contains(where: { $0.appBundleIdentifier == preset.appBundleIdentifier }) else { continue }
+            let template = AppMappingTemplate(appBundleIdentifier: preset.appBundleIdentifier,
+                appName: preset.appName, templateName: preset.templateName,
+                bindings: preset.bindings, gestureProfiles: preset.gestureProfiles)
+            candidate.appTemplates.append(template)
+            candidate.activeTemplateIDs[preset.appBundleIdentifier] = template.id
+        }
+        candidate.activeTemplateIDs = Self.repairedActiveTemplateIDs(candidate.activeTemplateIDs, templates: candidate.appTemplates)
+        try persistAndPublish(candidate)
         configurationWarning = nil
-        save()
         print("[MappingStore] imported configuration: \(source)")
     }
 

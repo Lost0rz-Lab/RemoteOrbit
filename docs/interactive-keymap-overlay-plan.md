@@ -129,3 +129,6 @@ Add application search (existing installed-app filtering), arbitrary application
 ## S3 route cutover and verification boundary
 
 New source is named SettingsUnifiedView.swift to stay within existing Settings*.swift CI classification; no catalog expansion. Application scanner/choice type extracted and legacy helper delegates. Removed old SettingsWindow.open call from production routing; source of old workspace/window remains until new route passes CI and native verification. Voice and settings contract tests now verify the live console and unified controls. Maintenance and exports inhibit dismissal while active. Latest pre-rename CI 46778877982 blocked before product compilation (V2_HOST_ACCEPTED_PLAN_BLOCKED); fresh accepted execution required.
+
+## R1 transactional settings
+Interactive template/pin/reset/scroll/import mutations write a candidate atomically before publishing; contextual button edits share the writer. Legacy load/migration and test fixture APIs remain. New templates inherit raw global gesture profiles. Failed writes surface in the settings UI. No power-specific behavior changed.

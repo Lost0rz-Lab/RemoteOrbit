@@ -32,6 +32,7 @@ struct UnifiedSettingsView: View {
     @State private var pendingTemplateID: UUID?
     @State private var pendingPresetID: String?
     @State private var templateMessage: String?
+    @State private var settingsWriteError: String?
 
     private enum Confirmation: String, Identifiable {
         case clearLogs, clearRecordings, importConfiguration, resetGlobal, resetTemplate, deleteTemplate, applyPreset
@@ -64,6 +65,10 @@ struct UnifiedSettingsView: View {
                 }
                 .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
                 .disabled(operationActive || session.settingsModalActive)
+            }
+            if let settingsWriteError {
+                Label(settingsWriteError, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red).font(.system(size: 14))
             }
             GeometryReader { geometry in
                 ScrollView {
@@ -111,18 +116,27 @@ struct UnifiedSettingsView: View {
                       case .clearRecordings: AppStorage.clearFiles(in: AppStorage.recordingsDirectory); storageRefreshID = UUID()
                       case .importConfiguration: importMappingConfiguration()
                       case .resetGlobal:
-                          store.resetAll(); session.refreshMappingScope()
+                          mutateMappings { try store.resetGlobalForSettings() }
                       case .resetTemplate:
-                          if let id = pendingTemplateID { store.resetTemplate(id); session.refreshMappingScope() }
+                          if let id = pendingTemplateID { mutateMappings { try store.resetTemplateForSettings(id) } }
                       case .deleteTemplate:
-                          if let id = pendingTemplateID { store.deleteTemplate(id); session.refreshMappingScope() }
+                          if let id = pendingTemplateID { mutateMappings { try store.deleteTemplateForSettings(id) } }
                       case .applyPreset:
                           if let id = pendingPresetID, let app = selectedApplication {
-                              _ = store.applyTemplatePreset(id, for: app.bundleIdentifier, appName: app.displayName)
-                              session.refreshMappingScope()
+                              mutateMappings { _ = try store.applyPresetForSettings(id, bundleID: app.bundleIdentifier, appName: app.displayName) }
                           }
                       }
                   }, secondaryButton: .cancel { session.settingsModalActive = false })
+        }
+    }
+
+    private func mutateMappings(_ operation: () throws -> Void) {
+        do {
+            try operation()
+            session.refreshMappingScope()
+            settingsWriteError = nil
+        } catch {
+            settingsWriteError = "保存失败：\(error.localizedDescription)"
         }
     }
 
@@ -210,13 +224,11 @@ struct UnifiedSettingsView: View {
                         .textFieldStyle(.roundedBorder)
                         .onTapGesture { session.requestInputFocus() }
                     Button {
-                        let id = store.addTemplate(appBundleIdentifier: app.bundleIdentifier,
-                                                   appName: app.displayName, templateName: newTemplateName)
-                        newTemplateName = ""
-                        session.refreshMappingScope()
-                        templateMessage = store.configurationWarning ?? "已创建模板"
-                        if store.activeTemplate(for: app.bundleIdentifier)?.id == id {
-                            templateMessage = store.configurationWarning ?? "已创建并启用首个模板"
+                        mutateMappings {
+                            _ = try store.createTemplateForSettings(bundleID: app.bundleIdentifier,
+                                                                   appName: app.displayName, name: newTemplateName)
+                            newTemplateName = ""
+                            templateMessage = "已创建模板"
                         }
                     } label: { Label("新建模板", systemImage: "plus.app") }
                     .disabled(store.configurationWarning != nil)
@@ -260,8 +272,7 @@ struct UnifiedSettingsView: View {
             Button { session.editActiveTemplate(template.id) } label: { Label("编辑映射", systemImage: "pencil") }
         } else {
             Button {
-                store.setActiveTemplate(template.id)
-                session.refreshMappingScope()
+                mutateMappings { try store.activateTemplateForSettings(template.id) }
             } label: { Label("设为 Active", systemImage: "checkmark") }
         }
         Button {
@@ -912,7 +923,7 @@ struct UnifiedSettingsView: View {
                 Slider(
                     value: Binding(
                         get: { Double(store.scrollLinesPerStep) },
-                        set: { store.scrollLinesPerStep = Int($0.rounded()) }
+                        set: { value in mutateMappings { try store.setScrollForSettings(Int(value.rounded())) } }
                     ),
                     in: Double(MappingStore.scrollLinesPerStepRange.lowerBound)...Double(MappingStore.scrollLinesPerStepRange.upperBound),
                     step: 1
@@ -921,7 +932,7 @@ struct UnifiedSettingsView: View {
                     .font(.system(size: 14))
                     .foregroundColor(.secondary)
                 Button("默认") {
-                    store.scrollLinesPerStep = MappingStore.defaultScrollLinesPerStep
+                    mutateMappings { try store.setScrollForSettings(MappingStore.defaultScrollLinesPerStep) }
                 }
                 .controlSize(.regular)
             }

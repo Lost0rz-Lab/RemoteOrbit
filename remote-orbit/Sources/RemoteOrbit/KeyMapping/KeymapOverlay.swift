@@ -522,10 +522,15 @@ final class KeymapOverlaySession: ObservableObject {
                 feedback = .error
                 return
             }
-            store.setGlobalPinning(pinned, for: button, slot: slot)
-            reload()
-            message = pinned ? "此手势已锁定为通用映射" : "已解除全局锁定"
-            feedback = .success
+            do {
+                try store.setPinForSettings(pinned, button: button, slot: slot)
+                reload()
+                message = pinned ? "此手势已锁定为通用映射" : "已解除全局锁定"
+                feedback = .success
+            } catch {
+                message = error.localizedDescription
+                feedback = .error
+            }
         case .createApplication:
             guard let bundleID = route.bundleIdentifier else { return }
             do {

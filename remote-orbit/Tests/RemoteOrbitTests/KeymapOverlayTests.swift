@@ -564,4 +564,24 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertEqual(store.isGloballyPinned(.ok, slot: .single), !pinned)
         }
     }
+
+    func testSettingsMutationFailureLeavesCanonicalMemoryUnchanged() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RemoteOrbitTxn-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("mapping.json")
+        let store = MappingStore(configurationFileURL: url)
+        let id = try store.createTemplateForSettings(bundleID: "com.example.txn", appName: "Txn", name: "One")
+        let before = store.appTemplates
+        let pins = store.globallyPinnedSlots
+        let active = store.activeTemplateIDs
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try store.deleteTemplateForSettings(id))
+        XCTAssertThrowsError(try store.setPinForSettings(true, button: .ok, slot: .single))
+        XCTAssertThrowsError(try store.createTemplateForSettings(bundleID: "com.example.txn", appName: "Txn", name: "Two"))
+        XCTAssertEqual(store.appTemplates, before)
+        XCTAssertEqual(store.globallyPinnedSlots, pins)
+        XCTAssertEqual(store.activeTemplateIDs, active)
+    }
 }
