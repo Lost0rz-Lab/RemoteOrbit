@@ -96,6 +96,32 @@ final class RemoteActionHUD {
         self.panel = panel
         dismissWorkItem?.cancel()
 
+        let content = makeContent(button: button, gesture: gesture, action: action, state: state)
+        panel.contentView = content
+        panel.setContentSize(panelSize)
+        position(panel)
+        if !panel.isVisible { panel.orderFrontRegardless() }
+
+        // A gesture-enabled button is undecided between single, double, and
+        // long press at the first down edge. Keep that pending state visible
+        // until the recognizer emits a result and the action is dispatched.
+        // Recording voice input is also persistent and is dismissed by the
+        // voice state machine when the physical hold ends.
+        guard !keepsVisible else { return }
+
+        let work = DispatchWorkItem { [weak self, weak panel] in
+            panel?.orderOut(nil)
+            if self?.panel === panel {
+                self?.dismissWorkItem = nil
+            }
+        }
+        dismissWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (state == .failure ? 2.5 : 1.5), execute: work)
+    }
+
+    // Build the actual AppKit content separately from the nonactivating panel
+    // so the same layout can be verified without showing a desktop window.
+    func makeContent(button: RemoteButton, gesture: String, action: String, state: RemoteActionHUDState) -> NSVisualEffectView {
         let content = NSVisualEffectView(frame: NSRect(origin: .zero, size: panelSize))
         content.material = .hudWindow
         content.blendingMode = .behindWindow
@@ -118,57 +144,45 @@ final class RemoteActionHUD {
         marker.translatesAutoresizingMaskIntoConstraints = false
 
         let title = NSTextField(labelWithString: "\(button.displayName) · \(gesture)")
-        title.alignment = .left
+        title.alignment = .center
+        title.identifier = NSUserInterfaceItemIdentifier("hud-title")
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         title.font = .systemFont(ofSize: 18, weight: .semibold)
         title.textColor = NSColor.white.withAlphaComponent(0.96)
         title.lineBreakMode = .byTruncatingTail
 
         let detail = NSTextField(labelWithString: "\(action) · \(state.title)")
-        detail.alignment = .left
+        detail.alignment = .center
+        detail.identifier = NSUserInterfaceItemIdentifier("hud-detail")
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.font = .systemFont(ofSize: 16, weight: .medium)
         detail.textColor = state.color.withAlphaComponent(0.92)
         detail.lineBreakMode = .byTruncatingTail
 
-        let textStack = NSStackView(views: [title, detail])
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 5
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let row = NSStackView(views: [marker, textStack])
+        let row = NSStackView(views: [marker, title])
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 14
+        row.spacing = 9
+        row.identifier = NSUserInterfaceItemIdentifier("hud-title-row")
         row.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(row)
+
+        let column = NSStackView(views: [row, detail])
+        column.orientation = .vertical
+        column.alignment = .centerX
+        column.spacing = 5
+        column.identifier = NSUserInterfaceItemIdentifier("hud-content")
+        column.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(column)
         NSLayoutConstraint.activate([
-            marker.widthAnchor.constraint(equalToConstant: 28),
-            marker.heightAnchor.constraint(equalToConstant: 28),
-            row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            row.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            marker.widthAnchor.constraint(equalToConstant: 25),
+            marker.heightAnchor.constraint(equalToConstant: 25),
+            column.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            column.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            column.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            row.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor),
+            detail.widthAnchor.constraint(equalTo: column.widthAnchor),
         ])
-
-        panel.contentView = content
-        panel.setContentSize(panelSize)
-        position(panel)
-        if !panel.isVisible { panel.orderFrontRegardless() }
-
-        // A gesture-enabled button is undecided between single, double, and
-        // long press at the first down edge. Keep that pending state visible
-        // until the recognizer emits a result and the action is dispatched.
-        // Recording voice input is also persistent and is dismissed by the
-        // voice state machine when the physical hold ends.
-        guard !keepsVisible else { return }
-
-        let work = DispatchWorkItem { [weak self, weak panel] in
-            panel?.orderOut(nil)
-            if self?.panel === panel {
-                self?.dismissWorkItem = nil
-            }
-        }
-        dismissWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (state == .failure ? 2.5 : 1.5), execute: work)
+        return content
     }
 
     private func dismissNow() {

@@ -3,6 +3,39 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// A single vertically ordered content root for the settings scroll view.
+struct UnifiedSettingsContent<Leading: View, Trailing: View, Compact: View, About: View>: View {
+    let width: CGFloat
+    let leading: Leading
+    let trailing: Trailing
+    let compact: Compact
+    let about: About
+
+    init(width: CGFloat, @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing,
+         @ViewBuilder compact: () -> Compact, @ViewBuilder about: () -> About) {
+        self.width = width
+        self.leading = leading()
+        self.trailing = trailing()
+        self.compact = compact()
+        self.about = about()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if width >= 820 {
+                HStack(alignment: .top, spacing: 18) {
+                    leading.frame(maxWidth: .infinity)
+                    trailing.frame(maxWidth: .infinity)
+                }
+            } else {
+                compact.frame(maxWidth: .infinity)
+            }
+            about.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct UnifiedSettingsView: View {
     @ObservedObject var store: MappingStore
     @ObservedObject var session: KeymapOverlaySession
@@ -83,19 +116,17 @@ struct UnifiedSettingsView: View {
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                 ScrollView {
-                    if geometry.size.width >= 820 {
-                        HStack(alignment: .top, spacing: 18) {
-                            VStack(spacing: 16) { preferencesCard; audioCard.id("devices"); templatesCard; mappingConfigurationCard }
-                                .frame(maxWidth: .infinity)
-                            VStack(spacing: 16) { installationCard.id("installation"); logsAndDiagnosticsSection }
-                                .frame(maxWidth: .infinity)
-                        }
-                    } else {
+                    UnifiedSettingsContent(width: geometry.size.width) {
+                        VStack(spacing: 16) { preferencesCard; audioCard.id("devices"); templatesCard; mappingConfigurationCard }
+                    } trailing: {
+                        VStack(spacing: 16) { installationCard.id("installation"); logsAndDiagnosticsSection }
+                    } compact: {
                         VStack(spacing: 16) {
                             preferencesCard; audioCard.id("devices"); templatesCard; installationCard.id("installation"); logsAndDiagnosticsSection; mappingConfigurationCard
                         }
+                    } about: {
+                        aboutCard
                     }
-                    aboutCard.padding(.top, 12)
                 }
                 .disabled(operationActive)
                 .onAppear {
@@ -333,6 +364,7 @@ struct UnifiedSettingsView: View {
             Text("配置、语音快捷键、日志和调试录音保存在本机。")
             Text(AppStorage.configurationDirectory.path)
                 .font(.system(size: 14)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -831,6 +863,8 @@ struct UnifiedSettingsView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(color)
                 .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
         }
     }
 
@@ -917,6 +951,7 @@ struct UnifiedSettingsView: View {
         }
         .padding(17)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Color.black.opacity(0.27))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }

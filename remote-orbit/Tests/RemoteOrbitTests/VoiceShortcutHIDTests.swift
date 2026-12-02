@@ -1568,7 +1568,11 @@ final class VoicePressCoordinatorVirtualHIDTests: XCTestCase {
         )
         let bridge = controller.bleBridgeForTesting
         defer { bridge.stop() }
-        voicePress.onRemoteOutputDrain = { _, completion in drain = completion }
+        let outputDrainRequested = expectation(description: "BLE stop reaches the remote output drain barrier")
+        voicePress.onRemoteOutputDrain = { _, completion in
+            drain = completion
+            outputDrainRequested.fulfill()
+        }
         bridge.onStreamingChanged = { [weak voicePress] streaming, _ in
             voicePress?.setRemoteStreaming(streaming)
         }
@@ -1603,12 +1607,22 @@ final class VoicePressCoordinatorVirtualHIDTests: XCTestCase {
         // Mid-hold: Secure Event Input activates, blocking HIDMonitor UP; BLE AUDIO_STOP arrives.
         secureInputActive = true
         bridge.receiveAudioStopForTesting(reason: 0x02)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        wait(for: [outputDrainRequested], timeout: 3)
         XCTAssertEqual(voicePress.currentStateForTesting, .draining)
         XCTAssertGreaterThanOrEqual(stopVoiceInputCount, 1)
-        XCTAssertNotNil(drain)
-        drain?()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(provider.requests.map(\.operation), [.begin], "HID must remain owned until PCM drain completes")
+        guard let drain else {
+            XCTFail("BLE stop did not reach the output drain barrier")
+            return
+        }
+        let closed = expectation(description: "virtual HID returns to idle after output drain")
+        let previousStateChanged = voicePress.onStateChanged
+        voicePress.onStateChanged = { state in
+            previousStateChanged?(state)
+            if state == .idle { closed.fulfill() }
+        }
+        drain()
+        wait(for: [closed], timeout: 3)
         XCTAssertEqual(provider.requests.map(\.operation), [.begin, .release])
         XCTAssertEqual(provider.requests.last?.report, .neutral)
         XCTAssertEqual(voicePress.currentStateForTesting, .idle)
