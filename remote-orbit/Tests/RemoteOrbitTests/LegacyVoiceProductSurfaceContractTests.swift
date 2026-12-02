@@ -3,11 +3,14 @@ import XCTest
 
 final class LegacyVoiceProductSurfaceContractTests: XCTestCase {
     func testSettingsSourceDoesNotOwnRetiredVoiceControls() throws {
-        let settingsView = try source("Sources/RemoteOrbit/KeyMapping/SettingsView.swift")
-        let settingsWindow = try source("Sources/RemoteOrbit/KeyMapping/SettingsWindow.swift")
+        let settingsView = try source("Sources/RemoteOrbit/KeyMapping/KeymapOverlay.swift")
+            + source("Sources/RemoteOrbit/KeyMapping/SettingsUnifiedView.swift")
+            + source("Sources/RemoteOrbit/KeyMapping/SettingsRecorderViews.swift")
         let main = try source("Sources/RemoteOrbit/main.swift")
-
-        XCTAssertTrue(settingsView.contains("语音键 · 直接传输控制"))
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Sources/RemoteOrbit/KeyMapping/SettingsView.swift").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Sources/RemoteOrbit/KeyMapping/SettingsWindow.swift").path))
+        XCTAssertTrue(settingsView.contains("语音快捷键 · 全局生效"))
         for retiredSurface in [
             "PersistentSessionTriggerKeyChangeHandler",
             "SecondaryVoiceTriggerKeyChangeHandler",
@@ -35,8 +38,8 @@ final class LegacyVoiceProductSurfaceContractTests: XCTestCase {
             "VoiceTriggerChangeHandler"
         ] {
             XCTAssertFalse(
-                settingsWindow.contains(retiredWiring),
-                "SettingsWindow still carries retired Settings-only wiring: \(retiredWiring)"
+                (main + settingsView).contains(retiredWiring),
+                "Current settings still carry retired wiring: \(retiredWiring)"
             )
         }
 

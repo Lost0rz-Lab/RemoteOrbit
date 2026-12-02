@@ -88,7 +88,7 @@ final class VoiceShortcutSettingsContractTests: XCTestCase {
     }
 
     private func settingsSource() throws -> String {
-        try source("Sources/RemoteOrbit/KeyMapping/SettingsView.swift")
+        try source("Sources/RemoteOrbit/KeyMapping/SettingsRecorderViews.swift")
     }
 
     private func source(_ relativePath: String) throws -> String {

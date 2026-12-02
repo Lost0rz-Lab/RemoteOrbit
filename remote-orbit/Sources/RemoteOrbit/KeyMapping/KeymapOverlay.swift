@@ -685,13 +685,11 @@ final class KeymapOverlaySession: ObservableObject {
             draft.binding = value ?? .preset(.disabled)
             lastEnabledSingleBinding = draft.binding.isUsableGestureAction ? draft.binding : nil
         case .doubleTap:
-            draft.profile.doubleTap = value
+            draft.profile = MappingEditPolicy.updatedGestureProfile(draft.profile, setting: value, for: .doubleTap)
             draft.profile.doubleTapEnabled = value?.isUsableGestureAction == true
         case .longPress:
-            draft.profile.longPress = value
+            draft.profile = MappingEditPolicy.updatedGestureProfile(draft.profile, setting: value, for: .longPress)
             draft.profile.longPressEnabled = value?.isUsableGestureAction == true
-            if value == nil { draft.profile.longPressBehavior = .none }
-            else if draft.profile.longPressBehavior == .none { draft.profile.longPressBehavior = .triggerOnce }
         }
         normalize(&draft)
         self.draft = draft

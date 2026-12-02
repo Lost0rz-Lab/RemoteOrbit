@@ -568,9 +568,14 @@ final class KeymapOverlayTests: XCTestCase {
     func testSettingsMutationFailureLeavesCanonicalMemoryUnchanged() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("RemoteOrbitTxn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "RemoteOrbitTxn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
         let url = root.appendingPathComponent("mapping.json")
-        let store = MappingStore(configurationFileURL: url)
+        let store = MappingStore(configurationFileURL: url, userDefaults: defaults)
         let id = try store.createTemplateForSettings(bundleID: "com.example.txn", appName: "Txn", name: "One")
         let before = store.appTemplates
         let pins = store.globallyPinnedSlots

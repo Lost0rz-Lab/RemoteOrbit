@@ -85,6 +85,17 @@ enum MappingEditScope: Hashable {
 }
 
 enum MappingEditPolicy {
+    static func updatedGestureProfile(_ profile: ButtonGestureProfile, setting binding: ButtonBinding?,
+                                      for slot: ButtonGestureSlot) -> ButtonGestureProfile {
+        var updated = profile
+        updated.setBinding(binding, for: slot)
+        if slot == .longPress {
+            if binding == nil { updated.longPressBehavior = .none }
+            else if updated.longPressBehavior == .none { updated.longPressBehavior = .triggerOnce }
+        }
+        return updated
+    }
+
     static func normalizedSingleBinding(_ binding: ButtonBinding, profile: ButtonGestureProfile) -> ButtonBinding {
         if profile.usesAdvancedGestures, case let .shortcut(chord, .repeatWhileHeld) = binding {
             return .shortcut(chord, trigger: .single)

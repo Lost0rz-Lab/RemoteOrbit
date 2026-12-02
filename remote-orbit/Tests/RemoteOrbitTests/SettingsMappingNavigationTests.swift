@@ -3,92 +3,73 @@ import XCTest
 @testable import RemoteOrbit
 
 final class SettingsMappingNavigationTests: XCTestCase {
-    func testMappingEntryResetsToGlobalMicrophoneAndGlobalTemplateSelection() {
-        var scope = SettingsView.MappingScope.app("com.example.target")
-        var selectedButton = RemoteButton.back
-        var selectedTemplateTarget = SettingsView.TemplateTarget.template(UUID())
-
-        SettingsView.resetMappingEditorEntry(
-            scope: &scope,
-            selectedButton: &selectedButton,
-            selectedTemplateTarget: &selectedTemplateTarget
-        )
-
-        XCTAssertEqual(scope, .global)
-        XCTAssertEqual(selectedButton, .microphone)
-        XCTAssertEqual(selectedTemplateTarget, .none)
+    private func withStore(_ body: (MappingStore, ApplicationRouteSnapshot) throws -> Void) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RemoteOrbitSettings-\(UUID().uuidString)")
+        let suite = "RemoteOrbitSettings.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = MappingStore(configurationFileURL: root.appendingPathComponent("mapping.json"), userDefaults: defaults)
+        let route = ApplicationRouteSnapshot(bundleIdentifier: "com.example.target", source: "frontmost",
+            focusedBundleIdentifier: nil, frontmostBundleIdentifier: "com.example.target", cachedBundleIdentifier: nil)
+        try body(store, route)
     }
 
-    func testLeaveAndReenterResetsEditorSelectionAgain() {
-        var scope = SettingsView.MappingScope.app("com.example.target")
-        var selectedButton = RemoteButton.volumeUp
-        var selectedTemplateTarget = SettingsView.TemplateTarget.template(UUID())
-
-        // The first entry establishes the deterministic baseline.
-        SettingsView.resetMappingEditorEntry(
-            scope: &scope,
-            selectedButton: &selectedButton,
-            selectedTemplateTarget: &selectedTemplateTarget
-        )
-
-        // User edits within the mapping page are allowed to select an App/template.
-        scope = .app("com.example.target")
-        selectedButton = .home
-        selectedTemplateTarget = .template(UUID())
-
-        // Leaving and entering the section applies the same baseline again.
-        SettingsView.resetMappingEditorEntry(
-            scope: &scope,
-            selectedButton: &selectedButton,
-            selectedTemplateTarget: &selectedTemplateTarget
-        )
-
-        XCTAssertEqual(scope, .global)
-        XCTAssertEqual(selectedButton, .microphone)
-        XCTAssertEqual(selectedTemplateTarget, .none)
+    func testEntryUsesForegroundActiveMappingOrGlobalFallback() throws {
+        try withStore { store, route in
+            XCTAssertEqual(KeymapOverlaySession(store: store, route: route).scope, .global)
+            let id = try store.createTemplateForSettings(bundleID: "com.example.target", appName: "Target", name: "One")
+            let session = KeymapOverlaySession(store: store, route: route)
+            XCTAssertEqual(session.scope, .app(bundleID: "com.example.target", templateID: id))
+            XCTAssertNil(session.selection)
+        }
     }
 
-    func testEntryResetDoesNotChangeAppTemplateRuntimeState() throws {
-        let configurationURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("remoteorbit-mapping-entry-(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: configurationURL) }
-
-        let store = MappingStore(configurationFileURL: configurationURL)
-        let templateID = store.addTemplate(
-            appBundleIdentifier: "com.example.target",
-            appName: "Target",
-            templateName: "Active"
-        )
-        let templatesBefore = store.templates(for: "com.example.target")
-        let activeBefore = store.activeTemplate(for: "com.example.target")
-
-        var scope = SettingsView.MappingScope.app("com.example.target")
-        var selectedButton = RemoteButton.menu
-        var selectedTemplateTarget = SettingsView.TemplateTarget.template(templateID)
-        SettingsView.resetMappingEditorEntry(
-            scope: &scope,
-            selectedButton: &selectedButton,
-            selectedTemplateTarget: &selectedTemplateTarget
-        )
-
-        XCTAssertEqual(store.templates(for: "com.example.target"), templatesBefore)
-        XCTAssertEqual(store.activeTemplate(for: "com.example.target"), activeBefore)
-        XCTAssertEqual(scope, .global)
-        XCTAssertEqual(selectedButton, .microphone)
-        XCTAssertEqual(selectedTemplateTarget, .none)
+    func testSettingsRoundTripPreservesCapturedRouteAndClearsSelection() throws {
+        try withStore { store, route in
+            let id = try store.createTemplateForSettings(bundleID: "com.example.target", appName: "Target", name: "One")
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.back))
+            session.request(.settings)
+            XCTAssertTrue(session.settingsVisible)
+            XCTAssertNil(session.selection)
+            session.request(.overview)
+            XCTAssertFalse(session.settingsVisible)
+            XCTAssertEqual(session.scope, .app(bundleID: "com.example.target", templateID: id))
+            XCTAssertEqual(session.route, route)
+        }
     }
 
-    func testNavigationModelSwitchesBetweenGeneralAndVoiceShortcutsRoutes() {
-        let navigation = SettingsNavigationModel()
-        XCTAssertEqual(navigation.routeRequest.route, .general)
+    func testSettingsRoundTripDoesNotChangeTemplateRuntimeState() throws {
+        try withStore { store, route in
+            _ = try store.createTemplateForSettings(bundleID: "com.example.target", appName: "Target", name: "One")
+            let templates = store.appTemplates
+            let active = store.activeTemplateIDs
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.settings)
+            session.request(.select(.microphone))
+            session.request(.overview)
+            XCTAssertEqual(store.appTemplates, templates)
+            XCTAssertEqual(store.activeTemplateIDs, active)
+        }
+    }
 
-        navigation.navigate(to: .voiceShortcuts)
-        let voiceRequest = navigation.routeRequest
-        XCTAssertEqual(voiceRequest.route, .voiceShortcuts)
-
-        navigation.navigate(to: .general)
-        XCTAssertEqual(navigation.routeRequest.route, .general)
-        XCTAssertNotEqual(navigation.routeRequest.id, voiceRequest.id)
+    func testGeneralVoiceAndStatusRoutesShareOneSession() throws {
+        try withStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.settingsAt("installation"))
+            XCTAssertTrue(session.settingsVisible)
+            XCTAssertEqual(session.settingsTarget, "installation")
+            session.request(.select(.microphone))
+            XCTAssertFalse(session.settingsVisible)
+            XCTAssertEqual(session.selection, .microphone)
+            session.request(.settings)
+            XCTAssertTrue(session.settingsVisible)
+            XCTAssertNil(session.selection)
+            XCTAssertNil(session.settingsTarget)
+        }
     }
 
     func testInstalledApplicationsFilterExcludesBackgroundUninstallersAndRemoteOrbit() throws {
@@ -136,13 +117,13 @@ final class SettingsMappingNavigationTests: XCTestCase {
     }
 
     func testOrderedActionCategoriesKeepAppExclusiveShortcutsFirstAndIsolated() {
-        let globalCategories = SettingsView.orderedActionCategories(for: .global)
+        let globalCategories = MappingEditPolicy.actionCategories(for: nil)
         XCTAssertEqual(
             globalCategories,
             [.navigation, .editing, .selection, .media, .system, .applications]
         )
 
-        let codexCategories = SettingsView.orderedActionCategories(for: .app("com.openai.codex"))
+        let codexCategories = MappingEditPolicy.actionCategories(for: "com.openai.codex")
         XCTAssertEqual(
             Array(codexCategories.prefix(4)),
             [.chatGPTGeneral, .chatGPTChats, .chatGPTInputModes, .chatGPTWorkspaceBrowser]
@@ -151,25 +132,25 @@ final class SettingsMappingNavigationTests: XCTestCase {
         XCTAssertFalse(codexCategories.contains(.browser))
         XCTAssertFalse(codexCategories.contains(.applications))
 
-        let ghosttyCategories = SettingsView.orderedActionCategories(for: .app("com.mitchellh.ghostty"))
+        let ghosttyCategories = MappingEditPolicy.actionCategories(for: "com.mitchellh.ghostty")
         XCTAssertEqual(ghosttyCategories.first, .ghostty)
         XCTAssertFalse(ghosttyCategories.contains(.chatGPTGeneral))
         XCTAssertFalse(ghosttyCategories.contains(.obsidian))
 
-        let chromeCategories = SettingsView.orderedActionCategories(for: .app("com.google.Chrome"))
+        let chromeCategories = MappingEditPolicy.actionCategories(for: "com.google.Chrome")
         XCTAssertEqual(chromeCategories.first, .browser)
         XCTAssertFalse(chromeCategories.contains(.iina))
 
-        let t3Categories = SettingsView.orderedActionCategories(for: .app("com.t3tools.t3code"))
+        let t3Categories = MappingEditPolicy.actionCategories(for: "com.t3tools.t3code")
         XCTAssertEqual(t3Categories.first, .t3Code)
         XCTAssertFalse(t3Categories.contains(.codeWorkspace))
         XCTAssertFalse(t3Categories.contains(.gemini))
 
-        let antigravityCategories = SettingsView.orderedActionCategories(for: .app("com.google.antigravity"))
+        let antigravityCategories = MappingEditPolicy.actionCategories(for: "com.google.antigravity")
         XCTAssertEqual(antigravityCategories.first, .codeWorkspace)
         XCTAssertFalse(antigravityCategories.contains(.t3Code))
 
-        let geminiCategories = SettingsView.orderedActionCategories(for: .app("com.google.GeminiMacOS"))
+        let geminiCategories = MappingEditPolicy.actionCategories(for: "com.google.GeminiMacOS")
         XCTAssertEqual(geminiCategories.first, .gemini)
         XCTAssertFalse(geminiCategories.contains(.t3Code))
         XCTAssertFalse(geminiCategories.contains(.chatGPTChats))

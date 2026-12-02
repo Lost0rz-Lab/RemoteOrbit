@@ -135,3 +135,6 @@ Interactive template/pin/reset/scroll/import mutations write a candidate atomica
 
 ## R2 settings operation and HUD consolidation
 Settings maintenance has one synchronous exclusive session gate through final device reprobe. Device state refreshes only while settings view is mounted. Status chips link to devices/installation/voice. Scan standard, system, and user Applications directories, use vertical maintenance controls. HUD forces dark appearance and graphite glass with 18/16pt typography; active confirmed recording and success green, pending/audio-ready-unconfirmed/draining amber, error red. Preserve the receiver-confirmed green contract and no input focus change. No change to power routing or frozen map geometry.
+
+## R3 retirement
+Removed SettingsView.swift and SettingsWindow.swift; retained ordinary and voice recording views in SettingsRecorderViews.swift without changing capture lifecycle. Migrated old navigation/voice contracts to current session and shared policy, including long-press action restoration. Updated exact HUD color assertions to the new semantic palette; prior run 46789966011 failed at the obsolete systemGreen assertion in hid-focused. New CI required. No power-specific change.
