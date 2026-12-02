@@ -872,11 +872,11 @@ struct UnifiedSettingsView: View {
             .foregroundStyle(color)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                heading
+                heading.fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 8)
-                status
+                status.fixedSize(horizontal: true, vertical: false)
             }
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: 5) {
                 heading
                 status
