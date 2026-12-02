@@ -58,6 +58,8 @@ final class KeymapOverlayTests: XCTestCase {
                 XCTAssertTrue(detail.stringValue.hasSuffix(state.title))
                 XCTAssertEqual(detail.lineBreakMode, .byTruncatingMiddle)
                 XCTAssertLessThanOrEqual(detailRect.width, content.bounds.width - 32 + 1)
+                XCTAssertGreaterThanOrEqual(detailRect.minX, content.bounds.minX + 15)
+                XCTAssertLessThanOrEqual(detailRect.maxX, content.bounds.maxX - 15)
             }
         }
     }

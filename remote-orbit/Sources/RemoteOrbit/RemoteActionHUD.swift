@@ -176,6 +176,11 @@ final class RemoteActionHUD {
         column.identifier = NSUserInterfaceItemIdentifier("hud-content")
         column.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(column)
+        // Auto Layout constrains the alignment rect, not the full NSTextField
+        // frame. Account for native cell insets so the visible field remains
+        // inside the same physical 16pt margins as the content column.
+        let detailInsets = detail.alignmentRectInsets
+        let detailHorizontalOutset = max(0, detailInsets.left + detailInsets.right)
         NSLayoutConstraint.activate([
             marker.widthAnchor.constraint(equalToConstant: 25),
             marker.heightAnchor.constraint(equalToConstant: 25),
@@ -183,7 +188,7 @@ final class RemoteActionHUD {
             column.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             column.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             row.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor),
-            detail.widthAnchor.constraint(equalTo: column.widthAnchor),
+            detail.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -detailHorizontalOutset),
         ])
         return content
     }
