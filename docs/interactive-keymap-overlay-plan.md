@@ -141,3 +141,6 @@ Removed SettingsView.swift and SettingsWindow.swift; retained ordinary and voice
 
 ## Post-audit closure: configuration recovery
 Future schema imports are rejected before normalization. Invalid/unreadable canonical data stays untouched on startup; temporary fallback is write-protected. Explicit recovery import preserves original bytes in a separate recovery file. Load/import share normalization and the canonical writer; compatibility setters retain their existing API for tests/legacy use and respect recovery protection. New duplicate names rejected without renaming historical templates; ambiguous preset overwrite rejected. Added regression tests for version, recovery, mirror and duplicate handling. No power-specific changes.
+
+## Post-audit closure: settings feedback and routes
+Clear operations return actual filesystem deletion/enumeration failures through the existing writer queues; UI reports partial failure. Active logs may regenerate after clear. HID/BLE links lead to component/permission maintenance, audio to device selector, voice to global editor. Menu audio and voice dispatch reject maintenance/modal overlap. Existing voice lock reason is displayed when available. Remaining release compiler and physical UI checks are native validation items.

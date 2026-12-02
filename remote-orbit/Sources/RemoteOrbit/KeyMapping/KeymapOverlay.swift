@@ -775,6 +775,9 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
     private var localClickMonitor: Any?
 
     var isVisible: Bool { panel?.isVisible == true }
+    var settingsMaintenanceActive: Bool {
+        session?.settingsOperationActive == true || session?.settingsModalActive == true
+    }
 
     func show(store: MappingStore, permitsKeyboardFocus: @escaping () -> Bool = { true },
               runtimeStatuses: @escaping () -> [KeymapRuntimeStatus] = { [] },
@@ -1467,8 +1470,11 @@ struct KeymapOverlayView: View {
                 .frame(height: 22)
                 .help(session.message ?? "")
             KeymapRuntimeStatusBar(provider: session.runtimeStatuses, availableWidth: availableWidth) { status in
-                if status.id == "voice" { session.request(.select(.microphone)) }
-                else { session.request(.settingsAt(status.id == "audio" || status.id == "ble" || status.id == "hid" ? "devices" : "installation")) }
+                switch status.id {
+                case "voice": session.request(.select(.microphone))
+                case "audio": session.request(.settingsAt("devices"))
+                default: session.request(.settingsAt("installation"))
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -1883,7 +1889,8 @@ private struct KeymapVoiceEditor: View {
                 case .busyReleaseDrain:
                     error = "语音输出仍在收尾，请稍后重试。"
                 case .locked:
-                    error = "语音快捷键运行时锁定，请重启后重试。"
+                    error = voice.readOnlyReason?.localizedDescription
+                        ?? "语音配置未能安全切换。请先在统一设置检查虚拟键盘组件和权限，再重试；若仍锁定，请重启 RemoteOrbit。"
                 case .failed:
                     error = "语音快捷键应用或回读失败，未确认保存。"
                 }

@@ -6737,7 +6737,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func selectVoiceInputProfile(_ sender: NSMenuItem) {
-        guard let profileID = sender.representedObject as? String,
+        guard !keymapOverlayController.settingsMaintenanceActive,
+              let profileID = sender.representedObject as? String,
               let profile = currentVoiceShortcutSnapshot.entries
                 .first(where: { $0.id == profileID })?.profile
         else { return }
@@ -6781,14 +6782,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func selectAudioInput(_ sender: NSMenuItem) {
-        guard let identifier = sender.representedObject as? String else { return }
+        guard !keymapOverlayController.settingsMaintenanceActive,
+              let identifier = sender.representedObject as? String else { return }
         _ = SystemAudioDeviceManager.selectInput(identifier: identifier)
         refreshAudioDeviceMenus()
         updateStatus()
     }
 
     @objc private func selectAudioOutput(_ sender: NSMenuItem) {
-        guard let identifier = sender.representedObject as? String else { return }
+        guard !keymapOverlayController.settingsMaintenanceActive,
+              let identifier = sender.representedObject as? String else { return }
         _ = SystemAudioDeviceManager.selectOutput(identifier: identifier)
         refreshAudioDeviceMenus()
         updateStatus()

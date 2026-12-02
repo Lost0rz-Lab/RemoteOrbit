@@ -33,6 +33,8 @@ struct UnifiedSettingsView: View {
     @State private var pendingPresetID: String?
     @State private var templateMessage: String?
     @State private var settingsWriteError: String?
+    @State private var storageMessage: String?
+    @State private var storageClearFailed = false
 
     private enum Confirmation: String, Identifiable {
         case clearLogs, clearRecordings, importConfiguration, resetGlobal, resetTemplate, deleteTemplate, applyPreset
@@ -139,8 +141,8 @@ struct UnifiedSettingsView: View {
                   primaryButton: .destructive(Text("确认")) {
                       session.settingsModalActive = false
                       switch action {
-                      case .clearLogs: AppStorage.clearAllLogs(); storageRefreshID = UUID()
-                      case .clearRecordings: AppStorage.clearFiles(in: AppStorage.recordingsDirectory); storageRefreshID = UUID()
+                      case .clearLogs: reportStorageClear(AppStorage.clearAllLogs())
+                      case .clearRecordings: reportStorageClear(AppStorage.clearFiles(in: AppStorage.recordingsDirectory))
                       case .importConfiguration: importMappingConfiguration()
                       case .resetGlobal:
                           mutateMappings { try store.resetGlobalForSettings() }
@@ -155,6 +157,14 @@ struct UnifiedSettingsView: View {
                       }
                   }, secondaryButton: .cancel { session.settingsModalActive = false })
         }
+    }
+
+    private func reportStorageClear(_ failures: [String]) {
+        storageClearFailed = !failures.isEmpty
+        storageMessage = failures.isEmpty
+            ? "清理完成；正在运行的日志可能重新生成。"
+            : "部分清理失败：" + failures.joined(separator: "；")
+        storageRefreshID = UUID()
     }
 
     private func mutateMappings(_ operation: () throws -> Void) {
@@ -444,6 +454,11 @@ struct UnifiedSettingsView: View {
                 )
             }
             .id(storageRefreshID)
+            if let storageMessage {
+                Label(storageMessage, systemImage: storageClearFailed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(storageClearFailed ? Color.orange : KeymapConsolePalette.green)
+            }
 
             workspaceCard(title: "诊断包导出", symbolName: "shippingbox.and.arrow.backward") {
                 VStack(alignment: .leading, spacing: 10) {
@@ -467,9 +482,9 @@ struct UnifiedSettingsView: View {
                         .disabled(isExportingDiagnostics)
 
                         if let exportedArchiveURL {
-                            Button("在访达中显示") {
+                            Button {
                                 NSWorkspace.shared.activateFileViewerSelecting([exportedArchiveURL])
-                            }
+                            } label: { Label("在访达中显示", systemImage: "folder") }
                             .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
                         }
                     }
@@ -528,7 +543,7 @@ struct UnifiedSettingsView: View {
     private var mappingConfigurationCard: some View {
         workspaceCard(title: "配置导入与导出", symbolName: "arrow.up.arrow.down") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("配置保存在本机。需要复制按键映射时请手动导出；导入会替换当前映射、模板和 Active 选择，请先导出备份；导入将覆盖现有映射。")
+                Text("配置保存在本机。需要复制按键映射时请手动导出；导入会替换当前映射、模板和 Active 选择，请先导出备份。若当前配置不可读，恢复导入会额外保留原文件。")
                     .font(.system(size: 14))
                     .foregroundStyle(KeymapConsolePalette.secondary)
 
@@ -539,9 +554,9 @@ struct UnifiedSettingsView: View {
                 }
 
                 HStack(spacing: 10) {
-                    Button("导出当前配置…", action: exportMappingConfiguration)
+                    Button(action: exportMappingConfiguration) { Label("导出当前配置…", systemImage: "square.and.arrow.up") }
                         .buttonStyle(KeymapConsoleButtonStyle())
-                    Button("导入配置…") { confirmation = .importConfiguration }
+                    Button { confirmation = .importConfiguration } label: { Label("导入配置…", systemImage: "square.and.arrow.down") }
                         .buttonStyle(KeymapConsoleButtonStyle())
                 }
 
@@ -604,9 +619,9 @@ struct UnifiedSettingsView: View {
                 Text(detail)
                     .font(.title3.monospacedDigit().weight(.semibold))
                 HStack {
-                    Button("打开文件夹", action: openAction)
+                    Button(action: openAction) { Label("打开文件夹", systemImage: "folder") }
                         .buttonStyle(KeymapConsoleButtonStyle())
-                    Button("清空", role: .destructive, action: clearAction)
+                    Button(role: .destructive, action: clearAction) { Label("清空", systemImage: "trash") }
                         .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
                 }
             }
@@ -743,18 +758,18 @@ struct UnifiedSettingsView: View {
                     }
 
                     if virtualHIDState == .awaitingDriverApproval, InstallationDiagnostics.karabinerManagerInstalled {
-                        Button("激活虚拟键盘扩展") {
+                        Button {
                             guard beginOperation() else { return }
                             isInstallingVirtualHID = true
                             InstallationRepair.activateVirtualHIDDriverExtension { result in
                                 finishVirtualHIDRepair(result)
                             }
-                        }
+                        } label: { Label("激活虚拟键盘扩展", systemImage: "keyboard") }
                         .buttonStyle(KeymapConsoleButtonStyle())
                         .controlSize(.regular)
                     }
 
-                    Button("重新检测") {
+                    Button {
                         installationMessage = nil
                         if !RuntimeEnvironment.isRunningTests {
                             VoiceShortcutHIDUnixSocketProvider.shared.refreshStatusNow()
@@ -763,19 +778,19 @@ struct UnifiedSettingsView: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                             installationRefreshID = UUID()
                         }
-                    }
+                    } label: { Label("重新检测", systemImage: "arrow.clockwise") }
                     .buttonStyle(KeymapConsoleButtonStyle())
                     .controlSize(.regular)
 
-                    Button("打开输入监控") {
+                    Button {
                         openSystemPrivacySettings(anchor: "Privacy_ListenEvent")
-                    }
+                    } label: { Label("打开输入监控", systemImage: "hand.raised") }
                     .buttonStyle(KeymapConsoleButtonStyle())
                     .controlSize(.regular)
 
-                    Button("打开辅助功能") {
+                    Button {
                         openSystemPrivacySettings(anchor: "Privacy_Accessibility")
-                    }
+                    } label: { Label("打开辅助功能", systemImage: "accessibility") }
                     .buttonStyle(KeymapConsoleButtonStyle())
                     .controlSize(.regular)
 
@@ -951,9 +966,9 @@ struct UnifiedSettingsView: View {
                 Text("快")
                     .font(.system(size: 14))
                     .foregroundColor(.secondary)
-                Button("默认") {
+                Button {
                     mutateMappings { try store.setScrollForSettings(MappingStore.defaultScrollLinesPerStep) }
-                }
+                } label: { Label("默认", systemImage: "arrow.counterclockwise") }
                 .controlSize(.regular)
             }
 

@@ -331,22 +331,22 @@ final class VoiceDiagnosticLogger {
 
     /// Removes active and rotated voice diagnostic logs, reopening a fresh run log
     /// if runtime diagnostics remain enabled.
-    func clear() {
+    @discardableResult
+    func clear() -> [String] {
         let timestamp = dateProvider()
         let uptime = uptimeProvider()
         let runFields: [String: Any] = [
             "pid": Int(processIdentifierProvider()),
             "binary_path": binaryPathProvider(),
         ]
-        writerQueue.sync {
+        return writerQueue.sync {
             closeLocked()
-            let fm = FileManager.default
-            try? fm.removeItem(at: fileURL)
-            try? fm.removeItem(at: rotatedFileURL)
+            let failures = [fileURL, rotatedFileURL].compactMap(AppStorage.removeFileReportingFailure)
             currentFileBytes = 0
             if DiagnosticsRuntimeGate.shared.isEnabled {
                 startRunLocked(fields: runFields, timestamp: timestamp, uptime: uptime)
             }
+            return failures
         }
     }
 
