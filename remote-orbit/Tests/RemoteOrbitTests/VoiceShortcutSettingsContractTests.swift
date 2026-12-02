@@ -4,26 +4,30 @@ import XCTest
 
 final class VoiceShortcutSettingsContractTests: XCTestCase {
     func testVoiceEditorHasCRUDRecordingAndNoTriggerModeSelector() throws {
-        let source = try settingsSource()
-        let editorStart = try XCTUnwrap(source.range(of: "private struct VoiceShortcutEditorSheet"))
-        let recorderStart = try XCTUnwrap(source.range(of: "private struct VoiceShortcutRecorderSheet"))
+        let source = try source("Sources/RemoteOrbit/KeyMapping/KeymapOverlay.swift")
+        let editorStart = try XCTUnwrap(source.range(of: "private struct KeymapVoiceEditor"))
+        let recorderStart = try XCTUnwrap(source.range(of: "private struct KeymapRuntimeStatusBar", range: editorStart.lowerBound..<source.endIndex))
         let editor = String(source[editorStart.lowerBound..<recorderStart.lowerBound])
 
         XCTAssertTrue(editor.contains("TextField(\"名称\""))
-        XCTAssertTrue(editor.contains("录制快捷键…"))
-        XCTAssertTrue(editor.contains("Button(\"保存\")"))
-        XCTAssertTrue(editor.contains("两个或更多不同类型的修饰键"))
-        XCTAssertTrue(editor.contains("Fn/Globe 尚未验证"))
+        XCTAssertTrue(editor.contains("录制快捷键"))
+        XCTAssertTrue(editor.contains("saveEdit()"))
+        XCTAssertTrue(editor.contains("VoiceShortcutStore.replacingEntry"))
+        XCTAssertTrue(editor.contains("VoiceShortcutStore.deletingEntry"))
+        XCTAssertTrue(editor.contains("makeInlineVoiceShortcutRecorder"))
         XCTAssertFalse(editor.contains("触发方式"))
         XCTAssertFalse(editor.contains("ShortcutTriggerMode"))
+        let recorder = try settingsSource()
+        XCTAssertTrue(recorder.contains("两个或更多不同类型的修饰键"))
+        XCTAssertTrue(recorder.contains("Fn/Globe 尚未验证"))
     }
 
     func testSettingsAndMenuExposeLongOnlyContractAndSingleActiveSnapshot() throws {
-        let settings = try settingsSource()
-        XCTAssertTrue(settings.contains("按住达到约 300ms 开始直接远程语音；松开后等待输出收尾，再释放语音快捷键"))
-        XCTAssertTrue(settings.contains("voiceShortcutPresentation.snapshot.entries"))
-        XCTAssertTrue(settings.contains("voiceShortcutPresentation.snapshot.activeEntryID"))
-        XCTAssertTrue(settings.contains("两个或更多不同类型的修饰键"))
+        let settings = try source("Sources/RemoteOrbit/KeyMapping/KeymapOverlay.swift")
+        XCTAssertTrue(settings.contains("长按约 300ms"))
+        XCTAssertTrue(settings.contains("voice.snapshot.entries"))
+        XCTAssertTrue(settings.contains("voice.snapshot.activeEntryID"))
+        XCTAssertTrue(settings.contains("全局生效"))
 
         let main = try source("Sources/RemoteOrbit/main.swift")
         let menuStart = try XCTUnwrap(main.range(of: "private func rebuildVoiceInputProfileMenu()"))
@@ -108,8 +112,8 @@ final class VoiceShortcutSettingsContractTests: XCTestCase {
         let show = try XCTUnwrap(main.range(of: "keymapOverlayController.show", range: console.upperBound..<main.endIndex))
         XCTAssertTrue(main[console.upperBound..<show.lowerBound].contains("bindVoiceShortcutPresentation()"))
         let authority = try XCTUnwrap(main.range(of: "private func bindVoiceShortcutPresentation()"))
-        let settings = try XCTUnwrap(main.range(of: "private func openSettingsWindow(", range: authority.upperBound..<main.endIndex))
-        let binding = main[authority.upperBound..<settings.lowerBound]
+        let end = try XCTUnwrap(main.range(of: "// MARK: - Entry", range: authority.upperBound..<main.endIndex))
+        let binding = main[authority.upperBound..<end.lowerBound]
         XCTAssertTrue(binding.contains("voiceShortcutPresentation.updateSnapshot"))
         XCTAssertTrue(binding.contains("self?.updateVoiceShortcutSnapshot"))
     }

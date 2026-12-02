@@ -130,7 +130,7 @@ final class SettingsMappingNavigationTests: XCTestCase {
         try writeApp(folderName: "RemoteOrbit.app", bundleID: "com.lost0rz.RemoteOrbit", displayName: "RemoteOrbit")
         try writeApp(folderName: "RemoteOrbit Test.app", bundleID: "com.lost0rz.RemoteOrbit.test", displayName: "RemoteOrbit Test")
 
-        let choices = SettingsView.installedApplicationsChoices(applicationsDirectoryURL: tempAppsDir)
+        let choices = SettingsApplicationCatalog.installedApplicationsChoices(applicationsDirectoryURL: tempAppsDir)
         XCTAssertEqual(choices.map(\.bundleIdentifier), ["com.openai.codex", "com.mitchellh.ghostty"])
         XCTAssertEqual(choices.map(\.displayName), ["Codex", "Ghostty"])
     }
@@ -173,5 +173,24 @@ final class SettingsMappingNavigationTests: XCTestCase {
         XCTAssertEqual(geminiCategories.first, .gemini)
         XCTAssertFalse(geminiCategories.contains(.t3Code))
         XCTAssertFalse(geminiCategories.contains(.chatGPTChats))
+    }
+
+    func testProductionSettingsMenuRoutesUseUnifiedPanel() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let main = try String(contentsOf: root.appendingPathComponent("Sources/RemoteOrbit/main.swift"), encoding: .utf8)
+        XCTAssertTrue(main.contains("keymapOverlayController.showSettings()"))
+        XCTAssertTrue(main.contains("keymapOverlayController.showVoiceSettings()"))
+        XCTAssertFalse(main.contains("SettingsWindow.open("))
+        let view = try String(contentsOf: root.appendingPathComponent("Sources/RemoteOrbit/KeyMapping/SettingsUnifiedView.swift"), encoding: .utf8)
+        for feature in ["LaunchAtLogin.setEnabled", "Log.setEnabled", "AppStorage.recordingEnabled",
+                        "SystemAudioDeviceManager.selectInput", "SystemAudioDeviceManager.selectOutput",
+                        "DiagnosticExporter().export", "InstallationRepair.reinstallBundledAudioDriver",
+                        "InstallationRepair.reinstallBundledVirtualHIDStack", "updateBundledHIDHelperDaemon",
+                        "store.importConfiguration", "store.exportCurrentConfiguration",
+                        "store.setActiveTemplate", "store.applyTemplatePreset", "store.deleteTemplate",
+                        "store.resetTemplate", "store.resetAll"] {
+            XCTAssertTrue(view.contains(feature), "Missing unified settings route: \(feature)")
+        }
     }
 }

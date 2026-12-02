@@ -125,3 +125,7 @@ Frozen map geometry is unchanged; gear opens a same-panel glass overlay. Existin
 ## Unified settings migration S2
 
 Add application search (existing installed-app filtering), arbitrary application template creation, Active selection, reset/delete/preset confirmation, global reset, and edit selected Active template in the frozen map. Display captured foreground separately from edit target. Per-slot global pin/unpin uses the same dirty-draft transition gate and canonical store. Existing file schema and preset behavior retained. Legacy source remains until S3 test/route parity and native validation.
+
+## S3 route cutover and verification boundary
+
+New source is named SettingsUnifiedView.swift to stay within existing Settings*.swift CI classification; no catalog expansion. Application scanner/choice type extracted and legacy helper delegates. Removed old SettingsWindow.open call from production routing; source of old workspace/window remains until new route passes CI and native verification. Voice and settings contract tests now verify the live console and unified controls. Maintenance and exports inhibit dismissal while active. Latest pre-rename CI 46778877982 blocked before product compilation (V2_HOST_ACCEPTED_PLAN_BLOCKED); fresh accepted execution required.

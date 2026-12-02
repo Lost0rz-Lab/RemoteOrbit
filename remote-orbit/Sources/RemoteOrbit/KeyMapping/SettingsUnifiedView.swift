@@ -96,7 +96,7 @@ struct UnifiedSettingsView: View {
         .shadow(color: .black.opacity(0.5), radius: 20)
         .onAppear {
             refreshLiveState(); refreshAudio()
-            applicationChoices = SettingsView.installedApplicationsChoices()
+            applicationChoices = SettingsApplicationCatalog.installedApplicationsChoices()
             selectedAppID = session.route.bundleIdentifier ?? ""
         }
         .onChange(of: operationActive) { session.settingsOperationActive = $0 }
@@ -251,6 +251,7 @@ struct UnifiedSettingsView: View {
         }
         .padding(10)
         .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+        .disabled(store.configurationWarning != nil)
     }
 
     @ViewBuilder
@@ -461,6 +462,7 @@ struct UnifiedSettingsView: View {
         guard panel.runModal() == .OK, let outputDirectory = panel.url else { return }
 
         isExportingDiagnostics = true
+        session.settingsOperationActive = true
         diagnosticExportMessage = nil
         exportedArchiveURL = nil
 
@@ -702,7 +704,12 @@ struct UnifiedSettingsView: View {
 
                     if virtualHIDState == .awaitingDriverApproval, InstallationDiagnostics.karabinerManagerInstalled {
                         Button("激活虚拟键盘扩展") {
+                            guard !operationActive else { return }
+                            isInstallingVirtualHID = true
+                            session.settingsOperationActive = true
                             InstallationRepair.activateVirtualHIDDriverExtension { result in
+                                isInstallingVirtualHID = false
+                                session.settingsOperationActive = false
                                 switch result {
                                 case let .success(msg):
                                     installationMessage = msg
@@ -784,6 +791,7 @@ struct UnifiedSettingsView: View {
     private func beginInstallationRepair() {
         guard !isRepairingInstallation else { return }
         isRepairingInstallation = true
+        session.settingsOperationActive = true
         installationMessage = nil
         AudioPipe.shared.stop()
 
@@ -795,7 +803,6 @@ struct UnifiedSettingsView: View {
             case let .failure(error):
                 message = error.localizedDescription
             }
-            isRepairingInstallation = false
             installationMessage = message
 
             // coreaudiod is restarted by the privileged installer. Give it a
@@ -803,6 +810,8 @@ struct UnifiedSettingsView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 AudioPipe.shared.restartOutputDevice()
                 installationRefreshID = UUID()
+                isRepairingInstallation = false
+                session.settingsOperationActive = false
             }
         }
     }
@@ -810,6 +819,7 @@ struct UnifiedSettingsView: View {
     private func beginVirtualHIDInstallation() {
         guard !isInstallingVirtualHID else { return }
         isInstallingVirtualHID = true
+        session.settingsOperationActive = true
         installationMessage = nil
 
         InstallationRepair.reinstallBundledVirtualHIDStack { result in
@@ -820,6 +830,7 @@ struct UnifiedSettingsView: View {
     private func beginVirtualHIDHelperUpdate() {
         guard !isInstallingVirtualHID else { return }
         isInstallingVirtualHID = true
+        session.settingsOperationActive = true
         installationMessage = nil
 
         InstallationRepair.updateBundledHIDHelperDaemon { result in
@@ -919,6 +930,108 @@ struct UnifiedSettingsView: View {
                 .font(.system(size: 14))
                 .foregroundColor(.secondary)
         }
+    }
+
+}
+
+struct AppTemplateChoice: Identifiable, Hashable {
+    let bundleIdentifier: String
+    let displayName: String
+
+    var id: String { bundleIdentifier }
+}
+
+enum SettingsApplicationCatalog {
+    static func installedApplicationsChoices(
+        applicationsDirectoryURL: URL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+    ) -> [AppTemplateChoice] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: applicationsDirectoryURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var byBundleID: [String: AppTemplateChoice] = [:]
+        for url in entries {
+            guard url.pathExtension.lowercased() == "app" else { continue }
+            guard let info = infoDictionary(forAppAt: url),
+                  let rawBundleID = info["CFBundleIdentifier"] as? String else {
+                continue
+            }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            guard bundleID != ProductIdentity.canonicalBundleIdentifier,
+                  !bundleID.hasPrefix(ProductIdentity.canonicalBundleIdentifier + ".") else {
+                continue
+            }
+            if isBackgroundOnlyApp(info: info) || isUninstallerApp(url: url, bundleID: bundleID) {
+                continue
+            }
+
+            let displayName = resolvedApplicationDisplayName(
+                bundleID: bundleID,
+                info: info,
+                appURL: url
+            )
+            byBundleID[bundleID] = AppTemplateChoice(
+                bundleIdentifier: bundleID,
+                displayName: displayName
+            )
+        }
+
+        return byBundleID.values.sorted { lhs, rhs in
+            lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
+    private static func infoDictionary(forAppAt appURL: URL) -> [String: Any]? {
+        if let bundle = Bundle(url: appURL), let info = bundle.infoDictionary {
+            return info
+        }
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        return NSDictionary(contentsOf: plistURL) as? [String: Any]
+    }
+
+    private static func isBackgroundOnlyApp(info: [String: Any]) -> Bool {
+        if let flag = info["LSBackgroundOnly"] as? Bool, flag {
+            return true
+        }
+        if let str = info["LSBackgroundOnly"] as? String,
+           str == "1" || str.lowercased() == "true" {
+            return true
+        }
+        return false
+    }
+
+    private static func isUninstallerApp(url: URL, bundleID: String) -> Bool {
+        let name = url.deletingPathExtension().lastPathComponent
+        return bundleID.localizedCaseInsensitiveContains("uninstaller")
+            || name.localizedCaseInsensitiveContains("uninstaller")
+    }
+
+    private static func resolvedApplicationDisplayName(
+        bundleID: String,
+        info: [String: Any],
+        appURL: URL
+    ) -> String {
+        if let known = AppTemplatePresetLibrary.knownApps.first(where: {
+            $0.bundleIdentifier == bundleID
+        }) {
+            return known.displayName
+        }
+        if let localized = Bundle(url: appURL)?.localizedInfoDictionary,
+           let display = localized["CFBundleDisplayName"] as? String ?? localized["CFBundleName"] as? String,
+           !display.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return display
+        }
+        if let display = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String,
+           !display.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return display
+        }
+        return appURL.deletingPathExtension().lastPathComponent
     }
 
 }

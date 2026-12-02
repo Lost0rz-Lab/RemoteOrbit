@@ -2022,93 +2022,7 @@ struct SettingsView: View {
     static func installedApplicationsChoices(
         applicationsDirectoryURL: URL = URL(fileURLWithPath: "/Applications", isDirectory: true)
     ) -> [AppTemplateChoice] {
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
-            at: applicationsDirectoryURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var byBundleID: [String: AppTemplateChoice] = [:]
-        for url in entries {
-            guard url.pathExtension.lowercased() == "app" else { continue }
-            guard let info = infoDictionary(forAppAt: url),
-                  let rawBundleID = info["CFBundleIdentifier"] as? String else {
-                continue
-            }
-            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty else { continue }
-            guard bundleID != ProductIdentity.canonicalBundleIdentifier,
-                  !bundleID.hasPrefix(ProductIdentity.canonicalBundleIdentifier + ".") else {
-                continue
-            }
-            if isBackgroundOnlyApp(info: info) || isUninstallerApp(url: url, bundleID: bundleID) {
-                continue
-            }
-
-            let displayName = resolvedApplicationDisplayName(
-                bundleID: bundleID,
-                info: info,
-                appURL: url
-            )
-            byBundleID[bundleID] = AppTemplateChoice(
-                bundleIdentifier: bundleID,
-                displayName: displayName
-            )
-        }
-
-        return byBundleID.values.sorted { lhs, rhs in
-            lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
-        }
-    }
-
-    private static func infoDictionary(forAppAt appURL: URL) -> [String: Any]? {
-        if let bundle = Bundle(url: appURL), let info = bundle.infoDictionary {
-            return info
-        }
-        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
-        return NSDictionary(contentsOf: plistURL) as? [String: Any]
-    }
-
-    private static func isBackgroundOnlyApp(info: [String: Any]) -> Bool {
-        if let flag = info["LSBackgroundOnly"] as? Bool, flag {
-            return true
-        }
-        if let str = info["LSBackgroundOnly"] as? String,
-           str == "1" || str.lowercased() == "true" {
-            return true
-        }
-        return false
-    }
-
-    private static func isUninstallerApp(url: URL, bundleID: String) -> Bool {
-        let name = url.deletingPathExtension().lastPathComponent
-        return bundleID.localizedCaseInsensitiveContains("uninstaller")
-            || name.localizedCaseInsensitiveContains("uninstaller")
-    }
-
-    private static func resolvedApplicationDisplayName(
-        bundleID: String,
-        info: [String: Any],
-        appURL: URL
-    ) -> String {
-        if let known = AppTemplatePresetLibrary.knownApps.first(where: {
-            $0.bundleIdentifier == bundleID
-        }) {
-            return known.displayName
-        }
-        if let localized = Bundle(url: appURL)?.localizedInfoDictionary,
-           let display = localized["CFBundleDisplayName"] as? String ?? localized["CFBundleName"] as? String,
-           !display.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return display
-        }
-        if let display = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String,
-           !display.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return display
-        }
-        return appURL.deletingPathExtension().lastPathComponent
+        SettingsApplicationCatalog.installedApplicationsChoices(applicationsDirectoryURL: applicationsDirectoryURL)
     }
 
     // MARK: - Navigation & scope state helpers
@@ -2601,13 +2515,6 @@ private struct SettingsRemotePreview: View {
         case .tv: return "rectangle.on.rectangle"
         }
     }
-}
-
-struct AppTemplateChoice: Identifiable, Hashable {
-    let bundleIdentifier: String
-    let displayName: String
-
-    var id: String { bundleIdentifier }
 }
 
 private struct AppTemplatePresetSheet: View {

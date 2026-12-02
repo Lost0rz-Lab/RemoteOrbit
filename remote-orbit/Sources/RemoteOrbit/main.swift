@@ -6968,16 +6968,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func openSettingsWindow(route: SettingsEntryRoute) {
-        bindVoiceShortcutPresentation()
-        SettingsWindow.open(
-            store: mappingStore,
-            route: route,
-            onRecordingChanged: { [weak self] enabled in
-                self?.ble.setRecordingEnabled(enabled)
-            }
-        )
-    }
 
 }
 
