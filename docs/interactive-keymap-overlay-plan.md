@@ -121,3 +121,7 @@ Widen large map to 93% of panel width (cap 2200pt); retain card and remote limit
 ## Unified settings migration S1
 
 Frozen map geometry is unchanged; gear opens a same-panel glass overlay. Existing preferences, installation repair, log/recording export and storage interfaces are reused; system device picker uses SystemAudioDeviceManager and refreshes status-menu authority. Native panels and active maintenance block dismissal. Menu Settings and Voice Settings route to the unified panel. Legacy implementation retained as a source/rollback reference until S2/S3 coverage and CI; no schema or driver changes. Import/clear operations require confirmation. Prior native-HID release failures remain open and must be audited independently of UI.
+
+## Unified settings migration S2
+
+Add application search (existing installed-app filtering), arbitrary application template creation, Active selection, reset/delete/preset confirmation, global reset, and edit selected Active template in the frozen map. Display captured foreground separately from edit target. Per-slot global pin/unpin uses the same dirty-draft transition gate and canonical store. Existing file schema and preset behavior retained. Legacy source remains until S3 test/route parity and native validation.

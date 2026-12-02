@@ -25,15 +25,26 @@ struct UnifiedSettingsView: View {
     @State private var outputSelection = ""
     @State private var audioMessage: String?
     @State private var confirmation: Confirmation?
+    @State private var applicationChoices: [AppTemplateChoice] = []
+    @State private var applicationSearch = ""
+    @State private var selectedAppID = ""
+    @State private var newTemplateName = ""
+    @State private var pendingTemplateID: UUID?
+    @State private var pendingPresetID: String?
+    @State private var templateMessage: String?
 
     private enum Confirmation: String, Identifiable {
-        case clearLogs, clearRecordings, importConfiguration
+        case clearLogs, clearRecordings, importConfiguration, resetGlobal, resetTemplate, deleteTemplate, applyPreset
         var id: String { rawValue }
         var title: String {
             switch self {
             case .clearLogs: return "清空运行日志？"
             case .clearRecordings: return "清空调试录音？"
             case .importConfiguration: return "导入并替换当前映射配置？"
+            case .resetGlobal: return "重置全部通用映射及全局锁定？"
+            case .resetTemplate: return "恢复此模板的默认映射？"
+            case .deleteTemplate: return "删除此应用模板？"
+            case .applyPreset: return "套用预设并替换同名模板的映射？"
             }
         }
     }
@@ -58,14 +69,14 @@ struct UnifiedSettingsView: View {
                 ScrollView {
                     if geometry.size.width >= 820 {
                         HStack(alignment: .top, spacing: 18) {
-                            VStack(spacing: 16) { preferencesCard; audioCard; mappingConfigurationCard }
+                            VStack(spacing: 16) { preferencesCard; audioCard; templatesCard; mappingConfigurationCard }
                                 .frame(maxWidth: .infinity)
                             VStack(spacing: 16) { installationCard; logsAndDiagnosticsSection }
                                 .frame(maxWidth: .infinity)
                         }
                     } else {
                         VStack(spacing: 16) {
-                            preferencesCard; audioCard; installationCard; logsAndDiagnosticsSection; mappingConfigurationCard
+                            preferencesCard; audioCard; templatesCard; installationCard; logsAndDiagnosticsSection; mappingConfigurationCard
                         }
                     }
                     aboutCard.padding(.top, 12)
@@ -83,7 +94,11 @@ struct UnifiedSettingsView: View {
                 .allowsHitTesting(false)
         }
         .shadow(color: .black.opacity(0.5), radius: 20)
-        .onAppear { refreshLiveState(); refreshAudio() }
+        .onAppear {
+            refreshLiveState(); refreshAudio()
+            applicationChoices = SettingsView.installedApplicationsChoices()
+            selectedAppID = session.route.bundleIdentifier ?? ""
+        }
         .onChange(of: operationActive) { session.settingsOperationActive = $0 }
         .onChange(of: confirmation != nil) { session.settingsModalActive = $0 }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshLiveState() }
@@ -95,6 +110,17 @@ struct UnifiedSettingsView: View {
                       case .clearLogs: AppStorage.clearAllLogs(); storageRefreshID = UUID()
                       case .clearRecordings: AppStorage.clearFiles(in: AppStorage.recordingsDirectory); storageRefreshID = UUID()
                       case .importConfiguration: importMappingConfiguration()
+                      case .resetGlobal:
+                          store.resetAll(); session.refreshMappingScope()
+                      case .resetTemplate:
+                          if let id = pendingTemplateID { store.resetTemplate(id); session.refreshMappingScope() }
+                      case .deleteTemplate:
+                          if let id = pendingTemplateID { store.deleteTemplate(id); session.refreshMappingScope() }
+                      case .applyPreset:
+                          if let id = pendingPresetID, let app = selectedApplication {
+                              _ = store.applyTemplatePreset(id, for: app.bundleIdentifier, appName: app.displayName)
+                              session.refreshMappingScope()
+                          }
                       }
                   }, secondaryButton: .cancel { session.settingsModalActive = false })
         }
@@ -138,6 +164,115 @@ struct UnifiedSettingsView: View {
                 if let audioMessage { Text(audioMessage).font(.system(size: 14)) }
             }
         }
+    }
+
+    private var applications: [AppTemplateChoice] {
+        var byID = Dictionary(applicationChoices.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        for template in store.appTemplates {
+            byID[template.appBundleIdentifier] = AppTemplateChoice(bundleIdentifier: template.appBundleIdentifier,
+                                                                  displayName: template.appName)
+        }
+        if let id = session.route.bundleIdentifier, byID[id] == nil {
+            byID[id] = AppTemplateChoice(bundleIdentifier: id, displayName: KeymapPresentation.displayName(for: id))
+        }
+        return byID.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    private var selectedApplication: AppTemplateChoice? {
+        applications.first { $0.bundleIdentifier == selectedAppID }
+    }
+
+    private var templatesCard: some View {
+        workspaceCard(title: "应用与模板", symbolName: "square.stack.3d.up") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("管理任意应用的模板；选择 Active 决定实际生效的映射。")
+                    .font(.system(size: 14)).foregroundStyle(KeymapConsolePalette.secondary)
+                TextField("搜索已安装或已配置的应用", text: $applicationSearch)
+                    .textFieldStyle(.roundedBorder)
+                    .onTapGesture { session.requestInputFocus() }
+                let choices = applications.filter {
+                    applicationSearch.isEmpty || $0.displayName.localizedCaseInsensitiveContains(applicationSearch)
+                    || $0.bundleIdentifier.localizedCaseInsensitiveContains(applicationSearch) || $0.bundleIdentifier == selectedAppID
+                }
+                Picker("应用", selection: $selectedAppID) {
+                    if !choices.contains(where: { $0.bundleIdentifier == selectedAppID }) {
+                        Text("选择应用").tag(selectedAppID)
+                    }
+                    ForEach(choices, id: \.bundleIdentifier) { app in
+                        Text(app.displayName).tag(app.bundleIdentifier)
+                    }
+                }
+                if let app = selectedApplication {
+                    ForEach(store.templates(for: app.bundleIdentifier)) { template in
+                        templateRow(template)
+                    }
+                    TextField("新模板名称", text: $newTemplateName)
+                        .textFieldStyle(.roundedBorder)
+                        .onTapGesture { session.requestInputFocus() }
+                    Button {
+                        let id = store.addTemplate(appBundleIdentifier: app.bundleIdentifier,
+                                                   appName: app.displayName, templateName: newTemplateName)
+                        newTemplateName = ""
+                        session.refreshMappingScope()
+                        templateMessage = store.configurationWarning ?? "已创建模板"
+                        if store.activeTemplate(for: app.bundleIdentifier)?.id == id {
+                            templateMessage = store.configurationWarning ?? "已创建并启用首个模板"
+                        }
+                    } label: { Label("新建模板", systemImage: "plus.app") }
+                    .disabled(store.configurationWarning != nil)
+                    ForEach(store.templatePresets(for: app.bundleIdentifier), id: \.id) { preset in
+                        Button {
+                            pendingPresetID = preset.id
+                            confirmation = .applyPreset
+                        } label: { Label("套用 " + preset.templateName, systemImage: "square.and.arrow.down") }
+                        .disabled(store.configurationWarning != nil)
+                    }
+                }
+                Divider()
+                Button { confirmation = .resetGlobal } label: {
+                    Label("重置通用映射", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+                .disabled(store.configurationWarning != nil)
+                if let templateMessage { Text(templateMessage).font(.system(size: 14)) }
+            }
+        }
+    }
+
+    private func templateRow(_ template: AppMappingTemplate) -> some View {
+        let active = store.activeTemplate(for: template.appBundleIdentifier)?.id == template.id
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(template.templateName, systemImage: active ? "checkmark.circle.fill" : "square.stack")
+                .font(.system(size: 17, weight: .medium))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { templateActions(template, active: active) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) { templateActions(template, active: active) }
+            }
+        }
+        .padding(10)
+        .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func templateActions(_ template: AppMappingTemplate, active: Bool) -> some View {
+        if active {
+            Button { session.editActiveTemplate(template.id) } label: { Label("编辑映射", systemImage: "pencil") }
+        } else {
+            Button {
+                store.setActiveTemplate(template.id)
+                session.refreshMappingScope()
+            } label: { Label("设为 Active", systemImage: "checkmark") }
+        }
+        Button {
+            pendingTemplateID = template.id
+            confirmation = .resetTemplate
+        } label: { Label("恢复", systemImage: "arrow.counterclockwise") }
+        .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+        Button {
+            pendingTemplateID = template.id
+            confirmation = .deleteTemplate
+        } label: { Label("删除", systemImage: "trash") }
+        .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
     }
 
     private var aboutCard: some View {

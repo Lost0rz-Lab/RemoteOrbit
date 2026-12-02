@@ -41,8 +41,9 @@ struct KeymapPresentation: Equatable {
         let scopeName: String
         switch scope {
         case .global: scopeName = "通用映射"
-        case let .app(_, id):
-            scopeName = template?.id == id ? (template?.templateName ?? "程序模板") : "模板已变更 · 请重新打开"
+        case let .app(targetBundleID, id):
+            let target = store.activeTemplate(for: targetBundleID)
+            scopeName = target?.id == id ? (target?.templateName ?? "程序模板") : "模板已变更 · 请重新打开"
         }
         let buttons = RemoteButton.allCases.map { button in
             let snapshot = store.buttonEditSnapshot(for: button, scope: scope)
@@ -331,6 +332,7 @@ enum KeymapEditorTransition: Equatable {
     case scope(MappingEditScope)
     case createApplication
     case settings
+    case pin(RemoteButton, GlobalMappingSlot, Bool)
 }
 
 struct KeymapRecordingRequest: Equatable, Identifiable {
@@ -427,6 +429,28 @@ final class KeymapOverlaySession: ObservableObject {
         perform(.overview)
     }
 
+    var editingAppName: String {
+        if case let .app(bundleID, id) = scope {
+            return store.template(withID: id)?.appName ?? KeymapPresentation.displayName(for: bundleID)
+        }
+        return "通用映射"
+    }
+
+    func isPinned(_ button: RemoteButton, slot: GlobalMappingSlot) -> Bool {
+        store.isGloballyPinned(button, slot: slot)
+    }
+
+    /// Template management is only invoked after entering the clean settings layer.
+    /// Changing the edit target never changes the captured foreground route.
+    func editActiveTemplate(_ id: UUID) {
+        guard settingsVisible, !settingsModalActive, !settingsOperationActive,
+              let template = store.template(withID: id),
+              store.activeTemplate(for: template.appBundleIdentifier)?.id == id else { return }
+        refreshMappingScope()
+        scope = .app(bundleID: template.appBundleIdentifier, templateID: id)
+        perform(.overview)
+    }
+
     func refreshMappingScope() {
         initialScope = store.activeTemplate(for: route.bundleIdentifier).map {
             .app(bundleID: $0.appBundleIdentifier, templateID: $0.id)
@@ -492,6 +516,16 @@ final class KeymapOverlaySession: ObservableObject {
         case let .scope(target):
             scope = target
             reload()
+        case let .pin(button, slot, pinned):
+            guard button != .microphone, button != .power, store.configurationWarning == nil else {
+                message = "当前配置不可修改"
+                feedback = .error
+                return
+            }
+            store.setGlobalPinning(pinned, for: button, slot: slot)
+            reload()
+            message = pinned ? "此手势已锁定为通用映射" : "已解除全局锁定"
+            feedback = .success
         case .createApplication:
             guard let bundleID = route.bundleIdentifier else { return }
             do {
@@ -1082,7 +1116,7 @@ struct KeymapOverlayView: View {
                 .font(.system(size: 28, weight: .bold))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(session.scope == .global ? "编辑：通用映射" : "编辑：应用 · \(presentation.scopeName)")
+            Text(session.scope == .global ? "编辑：通用映射" : "编辑：\(session.editingAppName) · \(presentation.scopeName)")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(KeymapConsolePalette.secondary)
         }
@@ -1244,7 +1278,7 @@ struct KeymapOverlayView: View {
                 .accessibilityLabel("关闭按键编辑")
             }
             Text(button == .microphone ? "全局语音快捷键" :
-                 (session.scope == .global ? "通用映射" : "应用映射 · \(presentation.appName)"))
+                 (session.scope == .global ? "通用映射" : "应用映射 · \(session.editingAppName)"))
                 .font(.system(size: 15))
                 .foregroundStyle(KeymapConsolePalette.secondary)
             ZStack(alignment: .top) {
@@ -1502,6 +1536,15 @@ private struct KeymapInlineEditor: View {
                 .buttonStyle(KeymapConsoleButtonStyle(prominent: enabled(slot, draft: draft)))
                 .disabled(!editable || session.pending != nil)
             }
+            Button {
+                session.request(.pin(button, slot, !session.isPinned(button, slot: slot)))
+            } label: {
+                Label(session.isPinned(button, slot: slot) ? "解除全局锁定" : "全局统一使用通用映射",
+                      systemImage: session.isPinned(button, slot: slot) ? "lock.open" : "lock")
+            }
+            .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+            .disabled(session.pending != nil || session.blocksNavigation)
+            .help("只改变这个手势的全局覆盖规则，保留应用模板原有配置")
             Text(binding?.displayName ?? "未配置")
                 .font(.system(size: 20, weight: .medium))
                 .fixedSize(horizontal: false, vertical: true)

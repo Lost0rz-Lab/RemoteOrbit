@@ -515,4 +515,53 @@ final class KeymapOverlayTests: XCTestCase {
         XCTAssertEqual(KeymapOverlayLayout.statusColumnCount(availableWidth: 780), 5)
         XCTAssertEqual(KeymapOverlayLayout.statusColumnCount(availableWidth: 1400), 7)
     }
+
+    func testSettingsTransitionPreservesDirtyMappingUntilConfirmed() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.ok))
+            session.setBinding(.preset(.copy), for: .single)
+            session.request(.settings)
+            XCTAssertEqual(session.pending, .settings)
+            XCTAssertFalse(session.settingsVisible)
+            session.resolvePending(saveChanges: false)
+            XCTAssertTrue(session.settingsVisible)
+            XCTAssertNil(session.selection)
+            session.settingsModalActive = true
+            session.dismissFromClick(outsidePanel: false)
+            XCTAssertTrue(session.settingsVisible)
+            session.settingsModalActive = false
+            session.dismissFromClick(outsidePanel: false)
+            XCTAssertFalse(session.settingsVisible)
+        }
+    }
+
+    func testEditingOtherActiveApplicationDoesNotChangeCapturedForeground() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            let target = "com.example.Other"
+            let id = store.addTemplate(appBundleIdentifier: target, appName: "Other", templateName: "Other template")
+            session.request(.settings)
+            session.editActiveTemplate(id)
+            XCTAssertFalse(session.settingsVisible)
+            XCTAssertEqual(session.scope, .app(bundleID: target, templateID: id))
+            XCTAssertEqual(session.route.bundleIdentifier, route.bundleIdentifier)
+            XCTAssertEqual(session.editingAppName, "Other")
+            XCTAssertEqual(KeymapPresentation.resolve(store: store, route: route, scope: session.scope).scopeName, "Other template")
+        }
+    }
+
+    func testPinChangeUsesDirtyDraftBoundary() throws {
+        try withSessionStore { store, route in
+            let session = KeymapOverlaySession(store: store, route: route)
+            session.request(.select(.ok))
+            let pinned = store.isGloballyPinned(.ok, slot: .single)
+            session.setBinding(.preset(.copy), for: .single)
+            session.request(.pin(.ok, .single, !pinned))
+            XCTAssertEqual(session.pending, .pin(.ok, .single, !pinned))
+            XCTAssertEqual(store.isGloballyPinned(.ok, slot: .single), pinned)
+            session.resolvePending(saveChanges: false)
+            XCTAssertEqual(store.isGloballyPinned(.ok, slot: .single), !pinned)
+        }
+    }
 }
