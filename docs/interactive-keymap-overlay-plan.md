@@ -138,3 +138,6 @@ Settings maintenance has one synchronous exclusive session gate through final de
 
 ## R3 retirement
 Removed SettingsView.swift and SettingsWindow.swift; retained ordinary and voice recording views in SettingsRecorderViews.swift without changing capture lifecycle. Migrated old navigation/voice contracts to current session and shared policy, including long-press action restoration. Updated exact HUD color assertions to the new semantic palette; prior run 46789966011 failed at the obsolete systemGreen assertion in hid-focused. New CI required. No power-specific change.
+
+## Post-audit closure: configuration recovery
+Future schema imports are rejected before normalization. Invalid/unreadable canonical data stays untouched on startup; temporary fallback is write-protected. Explicit recovery import preserves original bytes in a separate recovery file. Load/import share normalization and the canonical writer; compatibility setters retain their existing API for tests/legacy use and respect recovery protection. New duplicate names rejected without renaming historical templates; ambiguous preset overwrite rejected. Added regression tests for version, recovery, mirror and duplicate handling. No power-specific changes.

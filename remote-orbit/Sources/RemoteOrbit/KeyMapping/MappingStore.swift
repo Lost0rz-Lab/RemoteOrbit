@@ -173,6 +173,9 @@ enum MappingEditError: LocalizedError {
     case protectedSlot
     case invalidAction
     case unavailableConfiguration
+    case unsupportedSchema(Int)
+    case duplicateTemplateName
+    case ambiguousPresetTarget
 
     var errorDescription: String? {
         switch self {
@@ -180,6 +183,9 @@ enum MappingEditError: LocalizedError {
         case .protectedSlot: return "该手势由通用映射或语音专用规则控制，不能在此范围修改。"
         case .invalidAction: return "当前功能或手势组合不适用于此映射范围。"
         case .unavailableConfiguration: return "配置尚未就绪或存在读取错误，不能保存。"
+        case let .unsupportedSchema(version): return "配置版本 v\(version) 高于当前支持版本，请使用兼容版本的 RemoteOrbit。"
+        case .duplicateTemplateName: return "此应用已存在同名模板，请使用其他名称。"
+        case .ambiguousPresetTarget: return "存在多个同名预设模板，无法确定覆盖目标。请先整理模板。"
         }
     }
 }
@@ -939,8 +945,14 @@ final class MappingStore: ObservableObject {
         try editConfiguration { candidate in
             guard !bundleID.isEmpty else { throw MappingEditError.invalidAction }
             let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = clean.isEmpty ? "默认模板" : clean
+            guard !candidate.appTemplates.contains(where: {
+                $0.appBundleIdentifier == bundleID &&
+                $0.templateName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .compare(resolvedName, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame
+            }) else { throw MappingEditError.duplicateTemplateName }
             let template = AppMappingTemplate(appBundleIdentifier: bundleID, appName: appName,
-                templateName: clean.isEmpty ? "默认模板" : clean,
+                templateName: resolvedName,
                 bindings: candidate.globalBindings, gestureProfiles: candidate.globalGestureProfiles)
             candidate.appTemplates.append(template)
             candidate.activeTemplateIDs = Self.repairedActiveTemplateIDs(candidate.activeTemplateIDs,
@@ -963,9 +975,12 @@ final class MappingStore: ObservableObject {
             guard let preset = AppTemplatePresetLibrary.preset(id: presetID),
                   preset.appBundleIdentifier == bundleID else { throw MappingEditError.staleTarget }
             let name = appName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let index = candidate.appTemplates.firstIndex {
-                $0.appBundleIdentifier == bundleID && $0.templateName == preset.templateName
+            let matches = candidate.appTemplates.indices.filter {
+                candidate.appTemplates[$0].appBundleIdentifier == bundleID &&
+                candidate.appTemplates[$0].templateName == preset.templateName
             }
+            guard matches.count <= 1 else { throw MappingEditError.ambiguousPresetTarget }
+            let index = matches.first
             let template = AppMappingTemplate(id: index.map { candidate.appTemplates[$0].id } ?? UUID(),
                 appBundleIdentifier: bundleID, appName: name.isEmpty ? preset.appName : name,
                 templateName: preset.templateName, bindings: preset.bindings, gestureProfiles: preset.gestureProfiles)
@@ -1247,6 +1262,7 @@ final class MappingStore: ObservableObject {
     func importConfiguration(from url: URL) throws {
         let data = try Data(contentsOf: url)
         let decoded = try JSONDecoder().decode(PersistedMappingConfiguration.self, from: data)
+        try Self.validateSchema(decoded)
         try replaceConfiguration(with: decoded, source: url.lastPathComponent)
     }
 
@@ -1262,12 +1278,18 @@ final class MappingStore: ObservableObject {
         // compatibility source for installations created before the file-backed
         // store existed. Replacing the app bundle therefore cannot reset the
         // active configuration.
-        if let data = try? Data(contentsOf: configurationFileURL) {
+        do {
+            let data = try Data(contentsOf: configurationFileURL)
             if let decoded = decodeConfiguration(data, source: "file") {
                 finishLoad(decoded, source: "file-backed configuration")
                 return
             }
-            configurationWarning = "配置文件无法读取，正在尝试兼容配置或恢复默认配置。"
+            configurationWarning = "原配置无法解析或版本不兼容；仅使用临时回退配置，原文件不会被覆盖。"
+        } catch {
+            let failure = error as NSError
+            if failure.domain != NSCocoaErrorDomain || failure.code != NSFileReadNoSuchFileError {
+                configurationWarning = "原配置无法读取；仅使用临时回退配置，原文件不会被覆盖。"
+            }
         }
 
         if let data = userDefaults.data(forKey: Self.storageKey) {
@@ -1276,7 +1298,9 @@ final class MappingStore: ObservableObject {
                 finishLoad(decoded, source: "migrated UserDefaults configuration")
                 return
             }
-            configurationWarning = "旧版配置也无法读取，正在恢复默认配置。"
+            if configurationWarning == nil {
+                configurationWarning = "旧版配置无法读取；仅使用临时回退配置，兼容数据不会被覆盖。"
+            }
         }
 
         // 兼容之前只保存全局映射的 v2 数据。
@@ -1313,6 +1337,12 @@ final class MappingStore: ObservableObject {
         finishLoad(initial, source: "new user configuration")
     }
 
+    private static func validateSchema(_ configuration: PersistedMappingConfiguration) throws {
+        if let version = configuration.schemaVersion, version > currentConfigurationSchemaVersion {
+            throw MappingEditError.unsupportedSchema(version)
+        }
+    }
+
     private func decodeConfiguration(
         _ data: Data,
         source: String
@@ -1322,14 +1352,7 @@ final class MappingStore: ObservableObject {
                 PersistedMappingConfiguration.self,
                 from: data
             )
-            if let version = configuration.schemaVersion,
-               version > Self.currentConfigurationSchemaVersion {
-                print(
-                    "[MappingStore] \(source) uses newer schema v\(version); "
-                        + "current=\(Self.currentConfigurationSchemaVersion)"
-                )
-                return nil
-            }
+            try Self.validateSchema(configuration)
             return configuration
         } catch {
             print("[MappingStore] \(source) configuration decode failed: \(error)")
@@ -1341,13 +1364,16 @@ final class MappingStore: ObservableObject {
         _ decoded: PersistedMappingConfiguration,
         source: String
     ) {
-        apply(decoded)
+        let candidate = normalizedConfiguration(decoded)
+        apply(candidate)
         hasLoaded = true
-        // This routine is additive only. Existing templates and profiles are
-        // never rewritten as part of app launch or app-bundle replacement.
-        ensureBuiltInTemplates()
         isLoading = false
-        save()
+        if configurationWarning == nil {
+            do { try persistAndPublish(candidate) }
+            catch {
+                configurationWarning = "配置无法写入；已保留原文件，当前映射仅供临时使用。"
+            }
+        }
         print(
             "[MappingStore] loaded \(source): global=\(bindings.count), "
                 + "templates=\(appTemplates.count), scroll=\(scrollLinesPerStep) lines"
@@ -1386,6 +1412,22 @@ final class MappingStore: ObservableObject {
         source: String
     ) throws {
         guard hasLoaded, !isLoading, !isBatchingMutations else { throw MappingEditError.unavailableConfiguration }
+        try Self.validateSchema(decoded)
+        let candidate = normalizedConfiguration(decoded)
+        // Explicit recovery import is permitted, but preserve the unreadable
+        // canonical bytes before replacing them. Failure leaves the source intact.
+        if configurationWarning != nil, FileManager.default.fileExists(atPath: configurationFileURL.path) {
+            let original = try Data(contentsOf: configurationFileURL)
+            let backup = configurationFileURL.deletingLastPathComponent()
+                .appendingPathComponent("mapping-recovery-\(UUID().uuidString).json")
+            try original.write(to: backup, options: .withoutOverwriting)
+        }
+        try persistAndPublish(candidate)
+        configurationWarning = nil
+        print("[MappingStore] imported configuration: \(source)")
+    }
+
+    private func normalizedConfiguration(_ decoded: PersistedMappingConfiguration) -> PersistedMappingConfiguration {
         var candidate = decoded
         candidate.schemaVersion = Self.currentConfigurationSchemaVersion
         candidate.globalBindings = Self.mergedBindings(candidate.globalBindings)
@@ -1420,77 +1462,10 @@ final class MappingStore: ObservableObject {
             candidate.activeTemplateIDs[preset.appBundleIdentifier] = template.id
         }
         candidate.activeTemplateIDs = Self.repairedActiveTemplateIDs(candidate.activeTemplateIDs, templates: candidate.appTemplates)
-        try persistAndPublish(candidate)
-        configurationWarning = nil
-        print("[MappingStore] imported configuration: \(source)")
+        return candidate
     }
 
-    /// 首次升级到模板库版本时，为当前机器已安装的常用 App 提供默认模板。
-    /// Existing templates are never migrated or rewritten automatically.
-    /// This method is intentionally additive: it may provision a missing
-    /// built-in template, but it never changes a user's existing template.
-    private func ensureBuiltInTemplates() {
-        ensureBuiltInCodexTemplate()
-
-        for presetID in AppTemplatePresetLibrary.defaultPresetIDs {
-            guard let preset = AppTemplatePresetLibrary.preset(id: presetID),
-                  NSWorkspace.shared.urlForApplication(
-                      withBundleIdentifier: preset.appBundleIdentifier
-                  ) != nil,
-                  !appTemplates.contains(where: {
-                      $0.appBundleIdentifier == preset.appBundleIdentifier
-                  })
-            else { continue }
-
-            _ = importTemplatePreset(
-                presetID,
-                for: preset.appBundleIdentifier,
-                appName: preset.appName
-            )
-        }
-
-        repairActiveTemplateIDs()
-    }
-
-    /// ChatGPT and Codex share the same bundle identifier, so Codex needs its
-    /// own selectable template. Keep the existing active template untouched so
-    /// an upgrade never overwrites a user's customized ChatGPT mapping.
-    private func ensureBuiltInCodexTemplate() {
-        guard let preset = AppTemplatePresetLibrary.preset(id: "codex.default") else {
-            return
-        }
-
-        let alreadyExists = appTemplates.contains {
-            $0.appBundleIdentifier == preset.appBundleIdentifier &&
-            $0.templateName == preset.templateName
-        }
-        guard !alreadyExists else { return }
-
-        let template = AppMappingTemplate(
-            appBundleIdentifier: preset.appBundleIdentifier,
-            appName: preset.appName,
-            templateName: preset.templateName,
-            bindings: preset.bindings,
-            gestureProfiles: preset.gestureProfiles
-        )
-        appTemplates.append(template)
-        print("[MappingStore] added built-in template: \(template.displayName)")
-    }
-
-    /// A template can survive a partial/older configuration migration while
-    /// its active ID is missing or points to a deleted template. Repair that
-    /// index deterministically, preserving an existing valid choice and using
-    /// the first stored template only when no valid choice remains.
-    private func repairActiveTemplateIDs() {
-        let repaired = Self.repairedActiveTemplateIDs(
-            activeTemplateIDs,
-            templates: appTemplates
-        )
-        guard repaired != activeTemplateIDs else { return }
-        activeTemplateIDs = repaired
-        print("[MappingStore] repaired active template index")
-    }
-
+    /// Repair the active index deterministically without changing valid choices.
     static func repairedActiveTemplateIDs(
         _ activeTemplateIDs: [String: UUID],
         templates: [AppMappingTemplate]
@@ -1546,18 +1521,13 @@ final class MappingStore: ObservableObject {
     }
 
     private func save() {
-        guard hasLoaded, !isLoading, !isBatchingMutations else { return }
+        // Compatibility setters remain for existing callers/tests. They share
+        // the canonical writer and must never overwrite a protected recovery source.
+        guard hasLoaded, !isLoading, !isBatchingMutations, configurationWarning == nil else { return }
         do {
-            let data = try encodedCurrentConfiguration()
-            let canonicalURL = configurationFileURL
-            AppStorage.ensureDirectory(canonicalURL.deletingLastPathComponent())
-            try data.write(to: canonicalURL, options: .atomic)
-            // Keep a compatibility mirror so an older signed build can still
-            // start with the latest user configuration. The file above remains
-            // the source of truth for current builds.
-            userDefaults.set(data, forKey: Self.storageKey)
-            print("[MappingStore] saved canonical configuration: \(canonicalURL.path)")
+            try persistAndPublish(currentConfiguration())
         } catch {
+            configurationWarning = "配置写入失败；已保留磁盘原文件，请重新加载或导入备份。"
             print("[MappingStore] save failed: \(error)")
         }
     }

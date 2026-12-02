@@ -452,4 +452,71 @@ final class MappingStoreRoutingTests: XCTestCase {
             XCTAssertEqual(restored.longPressEnabled, original.longPressEnabled)
         }
     }
+
+    func testFutureSchemaImportDoesNotChangeFileMemoryOrMirror() throws {
+        try withEditStore { store, url, defaults in
+            let original = try Data(contentsOf: url)
+            let before = store.appTemplates
+            let mirror = defaults.data(forKey: "RemoteOrbit.mappingConfiguration.v3")
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+            object["schemaVersion"] = 999
+            object["futureField"] = "preserve"
+            let source = url.deletingLastPathComponent().appendingPathComponent("future.json")
+            let future = try JSONSerialization.data(withJSONObject: object)
+            try future.write(to: source)
+            XCTAssertThrowsError(try store.importConfiguration(from: source))
+            XCTAssertEqual(try Data(contentsOf: url), original)
+            XCTAssertEqual(try Data(contentsOf: source), future)
+            XCTAssertEqual(store.appTemplates, before)
+            XCTAssertEqual(defaults.data(forKey: "RemoteOrbit.mappingConfiguration.v3"), mirror)
+        }
+    }
+
+    func testFutureAndCorruptCanonicalFileSurviveStartupAndLegacySave() throws {
+        try withEditStore { _, url, defaults in
+            let original = try Data(contentsOf: url)
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+            object["schemaVersion"] = 999
+            let future = try JSONSerialization.data(withJSONObject: object)
+            let mirror = defaults.data(forKey: "RemoteOrbit.mappingConfiguration.v3")
+            for invalid in [future, Data("not JSON".utf8)] {
+                try invalid.write(to: url)
+                let recovered = MappingStore(configurationFileURL: url, userDefaults: defaults)
+                XCTAssertNotNil(recovered.configurationWarning)
+                XCTAssertThrowsError(try recovered.setScrollForSettings(20))
+                recovered.scrollLinesPerStep = 21
+                XCTAssertEqual(try Data(contentsOf: url), invalid)
+                XCTAssertEqual(defaults.data(forKey: "RemoteOrbit.mappingConfiguration.v3"), mirror)
+            }
+        }
+    }
+
+    func testExplicitRecoveryImportPreservesOriginalBytes() throws {
+        try withEditStore { _, url, defaults in
+            let good = try Data(contentsOf: url)
+            let invalid = Data("unreadable configuration".utf8)
+            let source = url.deletingLastPathComponent().appendingPathComponent("restore.json")
+            try good.write(to: source)
+            try invalid.write(to: url)
+            let recovered = MappingStore(configurationFileURL: url, userDefaults: defaults)
+            XCTAssertNotNil(recovered.configurationWarning)
+            try recovered.importConfiguration(from: source)
+            XCTAssertNil(recovered.configurationWarning)
+            let backups = try FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(),
+                includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("mapping-recovery-") }
+            XCTAssertEqual(backups.count, 1)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(backups.first)), invalid)
+        }
+    }
+
+    func testSettingsRejectDuplicateNamesWithoutChangingExistingTemplates() throws {
+        try withEditStore { store, url, _ in
+            _ = try store.createTemplateForSettings(bundleID: "com.example.duplicate", appName: "Example", name: "Primary")
+            let before = store.appTemplates
+            let bytes = try Data(contentsOf: url)
+            XCTAssertThrowsError(try store.createTemplateForSettings(bundleID: "com.example.duplicate", appName: "Example", name: " primary "))
+            XCTAssertEqual(store.appTemplates, before)
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+    }
 }
