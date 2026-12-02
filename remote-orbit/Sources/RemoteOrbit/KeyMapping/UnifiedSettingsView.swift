@@ -1,0 +1,789 @@
+// Shared settings services are reused; this view is presented inside the mapping panel.
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct UnifiedSettingsView: View {
+    @ObservedObject var store: MappingStore
+    @ObservedObject var session: KeymapOverlaySession
+    @State private var launchAtLoginEnabled = LaunchAtLogin.isEnabled
+    @State private var launchAtLoginError: String?
+    @State private var loggingEnabled = Log.isEnabled
+    @State private var recordingEnabled = AppStorage.recordingEnabled
+    @State private var isRepairingInstallation = false
+    @State private var isInstallingVirtualHID = false
+    @State private var installationMessage: String?
+    @State private var installationRefreshID = UUID()
+    @State private var storageRefreshID = UUID()
+    @State private var configurationMessage: String?
+    @State private var isExportingDiagnostics = false
+    @State private var diagnosticExportMessage: String?
+    @State private var exportedArchiveURL: URL?
+    @State private var inputDevices: [SystemAudioDevice] = []
+    @State private var outputDevices: [SystemAudioDevice] = []
+    @State private var inputSelection = ""
+    @State private var outputSelection = ""
+    @State private var audioMessage: String?
+    @State private var confirmation: Confirmation?
+
+    private enum Confirmation: String, Identifiable {
+        case clearLogs, clearRecordings, importConfiguration
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .clearLogs: return "清空运行日志？"
+            case .clearRecordings: return "清空调试录音？"
+            case .importConfiguration: return "导入并替换当前映射配置？"
+            }
+        }
+    }
+
+    private var operationActive: Bool {
+        isRepairingInstallation || isInstallingVirtualHID || isExportingDiagnostics
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("统一设置", systemImage: "gearshape.fill")
+                    .font(.system(size: 26, weight: .semibold))
+                Spacer()
+                Button { session.request(.overview) } label: {
+                    Label("返回映射", systemImage: "xmark")
+                }
+                .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+                .disabled(operationActive || session.settingsModalActive)
+            }
+            GeometryReader { geometry in
+                ScrollView {
+                    if geometry.size.width >= 820 {
+                        HStack(alignment: .top, spacing: 18) {
+                            VStack(spacing: 16) { preferencesCard; audioCard; mappingConfigurationCard }
+                                .frame(maxWidth: .infinity)
+                            VStack(spacing: 16) { installationCard; logsAndDiagnosticsSection }
+                                .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                        VStack(spacing: 16) {
+                            preferencesCard; audioCard; installationCard; logsAndDiagnosticsSection; mappingConfigurationCard
+                        }
+                    }
+                    aboutCard.padding(.top, 12)
+                }
+            }
+        }
+        .padding(22)
+        .foregroundStyle(KeymapConsolePalette.primary)
+        .background {
+            RoundedRectangle(cornerRadius: 22).fill(.regularMaterial)
+                .overlay(KeymapConsolePalette.background.opacity(0.60), in: RoundedRectangle(cornerRadius: 22))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 22).strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.5), radius: 20)
+        .onAppear { refreshLiveState(); refreshAudio() }
+        .onChange(of: operationActive) { session.settingsOperationActive = $0 }
+        .onChange(of: confirmation != nil) { session.settingsModalActive = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshLiveState() }
+        .alert(item: $confirmation) { action in
+            Alert(title: Text(action.title), message: Text("此操作将改变本机数据。"),
+                  primaryButton: .destructive(Text("确认")) {
+                      session.settingsModalActive = false
+                      switch action {
+                      case .clearLogs: AppStorage.clearAllLogs(); storageRefreshID = UUID()
+                      case .clearRecordings: AppStorage.clearFiles(in: AppStorage.recordingsDirectory); storageRefreshID = UUID()
+                      case .importConfiguration: importMappingConfiguration()
+                      }
+                  }, secondaryButton: .cancel { session.settingsModalActive = false })
+        }
+    }
+
+    private func refreshAudio() {
+        inputDevices = SystemAudioDeviceManager.inputDevices()
+        outputDevices = SystemAudioDeviceManager.outputDevices()
+        inputSelection = SystemAudioDeviceManager.defaultInputDevice?.stableIdentifier ?? ""
+        outputSelection = SystemAudioDeviceManager.defaultOutputDevice?.stableIdentifier ?? ""
+    }
+
+    private var audioCard: some View {
+        workspaceCard(title: "输入与输出设备", symbolName: "speaker.wave.2") {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("输入设备", selection: Binding(get: { inputSelection }, set: { id in
+                    let ok = SystemAudioDeviceManager.selectInput(identifier: id)
+                    session.onAudioChanged()
+                    refreshAudio()
+                    audioMessage = ok ? "输入设备已切换" : "输入设备切换失败"
+                })) {
+                    if !inputDevices.contains(where: { $0.stableIdentifier == inputSelection }) {
+                        Text("未检测到当前设备").tag(inputSelection)
+                    }
+                    ForEach(inputDevices) { Text(SystemAudioDeviceManager.displayName(for: $0)).tag($0.stableIdentifier) }
+                }
+                Picker("输出设备", selection: Binding(get: { outputSelection }, set: { id in
+                    let ok = SystemAudioDeviceManager.selectOutput(identifier: id)
+                    session.onAudioChanged()
+                    refreshAudio()
+                    audioMessage = ok ? "输出设备已切换" : "输出设备切换失败"
+                })) {
+                    if !outputDevices.contains(where: { $0.stableIdentifier == outputSelection }) {
+                        Text("未检测到当前设备").tag(outputSelection)
+                    }
+                    ForEach(outputDevices) { Text(SystemAudioDeviceManager.displayName(for: $0)).tag($0.stableIdentifier) }
+                }
+                Button { session.onAudioChanged(); refreshAudio() } label: {
+                    Label("刷新设备", systemImage: "arrow.clockwise")
+                }
+                if let audioMessage { Text(audioMessage).font(.system(size: 14)) }
+            }
+        }
+    }
+
+    private var aboutCard: some View {
+        workspaceCard(title: "关于与本地数据", symbolName: "info.circle") {
+            Text(ProductIdentity.name + " · " + ProductIdentity.versionLabel)
+                .font(.system(size: 18, weight: .semibold))
+            Text("Bundle ID: " + ProductIdentity.bundleIdentifier)
+            Text("音频设备：RemoteOrbit Mic 2ch")
+            Text("配置、语音快捷键、日志和调试录音保存在本机。")
+            Text(AppStorage.configurationDirectory.path)
+                .font(.system(size: 14)).textSelection(.enabled)
+        }
+    }
+
+    private func refreshLiveState() {
+        launchAtLoginEnabled = LaunchAtLogin.isEnabled
+        loggingEnabled = Log.isEnabled
+        recordingEnabled = AppStorage.recordingEnabled
+        installationRefreshID = UUID()
+        storageRefreshID = UUID()
+    }
+    private var preferencesCard: some View {
+        workspaceCard(title: "通用偏好", symbolName: "gearshape") {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 18) {
+                    Toggle("登录时自动启动", isOn: Binding(
+                        get: { launchAtLoginEnabled },
+                        set: { value in
+                            do {
+                                try LaunchAtLogin.setEnabled(value)
+                                launchAtLoginEnabled = LaunchAtLogin.isEnabled
+                                launchAtLoginError = nil
+                            } catch {
+                                launchAtLoginEnabled = LaunchAtLogin.isEnabled
+                                launchAtLoginError = error.localizedDescription
+                                print("[SETTINGS] 登录启动设置失败: \(error.localizedDescription)")
+                            }
+                        }
+                    ))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Toggle("记录运行日志", isOn: Binding(
+                        get: { loggingEnabled },
+                        set: { value in
+                            Log.setEnabled(value)
+                            loggingEnabled = Log.isEnabled
+                            if loggingEnabled {
+                                print("[APP] 日志已由用户开启")
+                            }
+                            storageRefreshID = UUID()
+                        }
+                    ))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Toggle("保存调试录音", isOn: Binding(
+                        get: { recordingEnabled },
+                        set: { value in
+                            AppStorage.recordingEnabled = value
+                            recordingEnabled = AppStorage.recordingEnabled
+                            session.onRecordingChanged(recordingEnabled)
+                            storageRefreshID = UUID()
+                        }
+                    ))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.checkbox)
+
+                if LaunchAtLogin.needsPathUpdate {
+                    Label(
+                        "当前登录启动项指向的旧路径与本次运行位置不同，建议取消勾选后重新开启以更新启动路径。",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: 14))
+                    .foregroundStyle(.orange)
+                }
+
+                if let launchAtLoginError {
+                    Label(launchAtLoginError, systemImage: "xmark.octagon.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.red)
+                }
+
+                if DiagnosticsRuntimeGate.shared.isEnvironmentOverrideEnabled {
+                    Label(
+                        "当前检测到环境变量 REMOTE_ORBIT_DIAGNOSTICS=1，结构化诊断收集正由环境变量强制开启。",
+                        systemImage: "info.circle.fill"
+                    )
+                    .font(.system(size: 14))
+                    .foregroundStyle(.orange)
+                }
+
+                Text("调试录音会保存遥控器语音的 WAV 与原始数据。")
+                    .font(.system(size: 14))
+                    .foregroundStyle(KeymapConsolePalette.secondary)
+
+                Divider()
+                scrollSpeedControl
+            }
+        }
+    }
+
+    private var logsAndDiagnosticsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                diagnosticCard(
+                    title: "运行日志与诊断记录",
+                    detail: AppStorage.formattedSize(AppStorage.logsTotalByteSize()),
+                    symbolName: "doc.text.magnifyingglass",
+                    openAction: {
+                        AppStorage.ensureDirectory(AppStorage.logsDirectory)
+                        NSWorkspace.shared.open(AppStorage.logsDirectory)
+                    },
+                    clearAction: {
+                        confirmation = .clearLogs
+                    }
+                )
+                diagnosticCard(
+                    title: "调试录音",
+                    detail: AppStorage.formattedSize(
+                        AppStorage.byteSize(of: AppStorage.recordingsDirectory)
+                    ),
+                    symbolName: "waveform",
+                    openAction: {
+                        AppStorage.ensureDirectory(AppStorage.recordingsDirectory)
+                        NSWorkspace.shared.open(AppStorage.recordingsDirectory)
+                    },
+                    clearAction: {
+                        confirmation = .clearRecordings
+                    }
+                )
+            }
+            .id(storageRefreshID)
+
+            workspaceCard(title: "诊断包导出", symbolName: "shippingbox.and.arrow.backward") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("打包当前运行健康快照、结构化 JSONL 诊断日志与文本日志（含校验和），用于问题排查。")
+                        .font(.system(size: 14))
+                        .foregroundStyle(KeymapConsolePalette.secondary)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            exportDiagnosticBundle()
+                        } label: {
+                            if isExportingDiagnostics {
+                                ProgressView()
+                                    .controlSize(.regular)
+                                Text("正在导出…")
+                            } else {
+                                Label("导出诊断包…", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                        .buttonStyle(KeymapConsoleButtonStyle())
+                        .disabled(isExportingDiagnostics)
+
+                        if let exportedArchiveURL {
+                            Button("在访达中显示") {
+                                NSWorkspace.shared.activateFileViewerSelecting([exportedArchiveURL])
+                            }
+                            .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+                        }
+                    }
+
+                    if let diagnosticExportMessage {
+                        Text(diagnosticExportMessage)
+                            .font(.system(size: 14))
+                            .foregroundStyle(
+                                diagnosticExportMessage.contains("失败") ? .red : .green
+                            )
+                    }
+                }
+            }
+        }
+    }
+
+    private func exportDiagnosticBundle() {
+        guard !isExportingDiagnostics else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选择诊断包导出目录"
+        panel.prompt = "导出到此目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        session.settingsModalActive = true
+        defer { session.settingsModalActive = false }
+        guard panel.runModal() == .OK, let outputDirectory = panel.url else { return }
+
+        isExportingDiagnostics = true
+        diagnosticExportMessage = nil
+        exportedArchiveURL = nil
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let archiveURL = try DiagnosticExporter().export(
+                    options: DiagnosticExportOptions(outputDirectory: outputDirectory)
+                )
+                DispatchQueue.main.async {
+                    isExportingDiagnostics = false
+                    exportedArchiveURL = archiveURL
+                    diagnosticExportMessage = "诊断包已导出：\(archiveURL.lastPathComponent)"
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    isExportingDiagnostics = false
+                    diagnosticExportMessage = "导出诊断包失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private var mappingConfigurationCard: some View {
+        workspaceCard(title: "配置导入与导出", symbolName: "arrow.up.arrow.down") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("配置保存在本机。需要复制按键映射时请手动导出；导入会替换当前映射、模板和 Active 选择，请先导出备份；导入将覆盖现有映射。")
+                    .font(.system(size: 14))
+                    .foregroundStyle(KeymapConsolePalette.secondary)
+
+                if let warning = store.configurationWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.orange)
+                }
+
+                HStack(spacing: 10) {
+                    Button("导出当前配置…", action: exportMappingConfiguration)
+                        .buttonStyle(KeymapConsoleButtonStyle())
+                    Button("导入配置…") { confirmation = .importConfiguration }
+                        .buttonStyle(KeymapConsoleButtonStyle())
+                }
+
+                if let configurationMessage {
+                    Text(configurationMessage)
+                        .font(.system(size: 14))
+                        .foregroundStyle(
+                            configurationMessage.contains("失败") ? .red : .green
+                        )
+                }
+            }
+        }
+    }
+
+    private func exportMappingConfiguration() {
+        let panel = NSSavePanel()
+        panel.title = "导出 Remote Orbit 按键配置"
+        panel.nameFieldStringValue = "RemoteOrbit-mapping.json"
+        panel.allowedContentTypes = [.json]
+        session.settingsModalActive = true
+        defer { session.settingsModalActive = false }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try store.exportCurrentConfiguration(to: url)
+            configurationMessage = "配置已导出：\(url.lastPathComponent)"
+        } catch {
+            configurationMessage = "导出失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func importMappingConfiguration() {
+        let panel = NSOpenPanel()
+        panel.title = "导入 Remote Orbit 按键配置"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        session.settingsModalActive = true
+        defer { session.settingsModalActive = false }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try store.importConfiguration(from: url)
+            session.refreshMappingScope()
+            configurationMessage = "配置已导入：\(url.lastPathComponent)"
+        } catch {
+            configurationMessage = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func diagnosticCard(
+        title: String,
+        detail: String,
+        symbolName: String,
+        openAction: @escaping () -> Void,
+        clearAction: @escaping () -> Void
+    ) -> some View {
+        workspaceCard(title: title, symbolName: symbolName) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(detail)
+                    .font(.title3.monospacedDigit().weight(.semibold))
+                HStack {
+                    Button("打开文件夹", action: openAction)
+                        .buttonStyle(KeymapConsoleButtonStyle())
+                    Button("清空", role: .destructive, action: clearAction)
+                        .buttonStyle(KeymapConsoleButtonStyle(prominent: false))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private var installationCard: some View {
+        let appDisplay: (String, Color) = {
+            switch InstallationDiagnostics.appInstallLocationStatus {
+            case .installedInApplications:
+                return ("已安装（/Applications）", .green)
+            case let .runningOutsideApplications(path):
+                return ("从外部位置运行：\(path)（建议移入 /Applications）", .orange)
+            case .developmentBinary:
+                return ("未检测到 .app 安装", .red)
+            }
+        }()
+        let driverStatus: (String, Color) = {
+            if let deviceName = InstallationDiagnostics.audioDeviceName {
+                return ("已安装 · \(deviceName)", .green)
+            }
+            if InstallationDiagnostics.audioDriverInstalled {
+                return ("驱动已安装，设备未加载", .orange)
+            }
+            return ("未检测到", .red)
+        }()
+        let virtualHIDState = InstallationDiagnostics.virtualHIDStatus
+        let virtualHIDDisplay: (String, Color) = {
+            switch virtualHIDState {
+            case .ready:
+                return ("已就绪 · 支持任意真实组合键", .green)
+            case .helperUpdateRequired:
+                return ("已就绪 · 守护服务有可用更新", .orange)
+            case .awaitingDriverApproval:
+                return ("等待系统扩展批准（请在登录项与扩展中允许）", .orange)
+            case .daemonDisconnected:
+                return ("守护服务未连接", .orange)
+            case .notInstalled:
+                return ("未安装", .red)
+            }
+        }()
+
+        return workspaceCard(title: "安装与权限检查", symbolName: "shippingbox") {
+            VStack(alignment: .leading, spacing: 12) {
+                installationStatusRow(
+                    label: "应用本体",
+                    value: appDisplay.0,
+                    color: appDisplay.1
+                )
+                installationStatusRow(
+                    label: "虚拟音频组件",
+                    value: driverStatus.0,
+                    color: driverStatus.1
+                )
+                installationStatusRow(
+                    label: "虚拟键盘驱动",
+                    value: virtualHIDDisplay.0,
+                    color: virtualHIDDisplay.1
+                )
+                installationStatusRow(
+                    label: "输入监控",
+                    value: HIDMonitor.isInputMonitoringGranted ? "已授权" : "需要授权",
+                    color: HIDMonitor.isInputMonitoringGranted ? .green : .orange
+                )
+                installationStatusRow(
+                    label: "辅助功能",
+                    value: KeyInjector.isAccessibilityTrusted ? "已授权" : "需要授权",
+                    color: KeyInjector.isAccessibilityTrusted ? .green : .orange
+                )
+                if SecureEventInputDiagnostics.isSecureEventInputEnabled {
+                    installationStatusRow(
+                        label: "系统安全输入",
+                        value: "\(SecureEventInputDiagnostics.secureInputOwnerSummary ?? "已开启") · 已切换 BLE 语音旁路，普通遥控器改键暂时受系统限制",
+                        color: .orange
+                    )
+                }
+
+                Divider()
+
+                HStack(spacing: 10) {
+                    Button {
+                        beginInstallationRepair()
+                    } label: {
+                        if isRepairingInstallation {
+                            ProgressView()
+                                .controlSize(.regular)
+                            Text("正在补装…")
+                        } else {
+                            Label("重新安装音频组件", systemImage: "arrow.clockwise.circle")
+                        }
+                    }
+                    .buttonStyle(KeymapConsoleButtonStyle())
+                    .controlSize(.regular)
+                    .disabled(
+                        isRepairingInstallation ||
+                            !InstallationDiagnostics.bundledAudioDriverAvailable
+                    )
+
+                    if virtualHIDState == .helperUpdateRequired,
+                       InstallationDiagnostics.bundledHIDHelperDaemonURL != nil {
+                        Button {
+                            beginVirtualHIDHelperUpdate()
+                        } label: {
+                            if isInstallingVirtualHID {
+                                ProgressView()
+                                    .controlSize(.regular)
+                                Text("正在更新守护服务…")
+                            } else {
+                                Label("更新虚拟键盘守护服务", systemImage: "arrow.triangle.2.circlepath.circle")
+                            }
+                        }
+                        .buttonStyle(KeymapConsoleButtonStyle())
+                        .controlSize(.regular)
+                        .disabled(isInstallingVirtualHID || isRepairingInstallation)
+                    } else if virtualHIDState != .ready, InstallationDiagnostics.bundledVirtualHIDAvailable {
+                        Button {
+                            beginVirtualHIDInstallation()
+                        } label: {
+                            if isInstallingVirtualHID {
+                                ProgressView()
+                                    .controlSize(.regular)
+                                Text("正在安装虚拟键盘…")
+                            } else {
+                                Label(
+                                    virtualHIDState == .notInstalled ? "安装并启用虚拟键盘驱动" : "修复虚拟键盘服务",
+                                    systemImage: "keyboard.badge.ellipsis"
+                                )
+                            }
+                        }
+                        .buttonStyle(KeymapConsoleButtonStyle())
+                        .controlSize(.regular)
+                        .disabled(isInstallingVirtualHID || isRepairingInstallation)
+                    }
+
+                    if virtualHIDState == .awaitingDriverApproval, InstallationDiagnostics.karabinerManagerInstalled {
+                        Button("激活虚拟键盘扩展") {
+                            InstallationRepair.activateVirtualHIDDriverExtension { result in
+                                switch result {
+                                case let .success(msg):
+                                    installationMessage = msg
+                                case let .failure(err):
+                                    installationMessage = err.localizedDescription
+                                }
+                                installationRefreshID = UUID()
+                            }
+                        }
+                        .buttonStyle(KeymapConsoleButtonStyle())
+                        .controlSize(.regular)
+                    }
+
+                    Button("重新检测") {
+                        installationMessage = nil
+                        if !RuntimeEnvironment.isRunningTests {
+                            VoiceShortcutHIDUnixSocketProvider.shared.refreshStatusNow()
+                        }
+                        refreshLiveState()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            installationRefreshID = UUID()
+                        }
+                    }
+                    .buttonStyle(KeymapConsoleButtonStyle())
+                    .controlSize(.regular)
+
+                    Button("打开输入监控") {
+                        openSystemPrivacySettings(anchor: "Privacy_ListenEvent")
+                    }
+                    .buttonStyle(KeymapConsoleButtonStyle())
+                    .controlSize(.regular)
+
+                    Button("打开辅助功能") {
+                        openSystemPrivacySettings(anchor: "Privacy_Accessibility")
+                    }
+                    .buttonStyle(KeymapConsoleButtonStyle())
+                    .controlSize(.regular)
+
+                    if !InstallationDiagnostics.bundledAudioDriverAvailable {
+                        Text("当前安装包未附带可补装的音频组件")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                if let installationMessage {
+                    Text(installationMessage)
+                        .font(.system(size: 14))
+                        .foregroundStyle(KeymapConsolePalette.secondary)
+                }
+
+                Text("首次安装或音频设备没有出现在系统中时，可在这里重新安装组件。macOS 会弹出管理员授权对话框，现有驱动会先保留为带时间戳的备份。")
+                    .font(.system(size: 14))
+                    .foregroundStyle(KeymapConsolePalette.secondary)
+            }
+        }
+        .id(installationRefreshID)
+    }
+
+    private func installationStatusRow(
+        label: String,
+        value: String,
+        color: Color
+    ) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(label)
+                .foregroundStyle(KeymapConsolePalette.secondary)
+            Spacer()
+            Text(value)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(color)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func beginInstallationRepair() {
+        guard !isRepairingInstallation else { return }
+        isRepairingInstallation = true
+        installationMessage = nil
+        AudioPipe.shared.stop()
+
+        InstallationRepair.reinstallBundledAudioDriver { result in
+            let message: String
+            switch result {
+            case .success:
+                message = "音频组件补装完成；正在重新加载设备。"
+            case let .failure(error):
+                message = error.localizedDescription
+            }
+            isRepairingInstallation = false
+            installationMessage = message
+
+            // coreaudiod is restarted by the privileged installer. Give it a
+            // moment to publish the device before probing and reopening HAL.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                AudioPipe.shared.restartOutputDevice()
+                installationRefreshID = UUID()
+            }
+        }
+    }
+
+    private func beginVirtualHIDInstallation() {
+        guard !isInstallingVirtualHID else { return }
+        isInstallingVirtualHID = true
+        installationMessage = nil
+
+        InstallationRepair.reinstallBundledVirtualHIDStack { result in
+            finishVirtualHIDRepair(result)
+        }
+    }
+
+    private func beginVirtualHIDHelperUpdate() {
+        guard !isInstallingVirtualHID else { return }
+        isInstallingVirtualHID = true
+        installationMessage = nil
+
+        InstallationRepair.updateBundledHIDHelperDaemon { result in
+            finishVirtualHIDRepair(result)
+        }
+    }
+
+    private func finishVirtualHIDRepair(_ result: Result<String, Error>) {
+        isInstallingVirtualHID = false
+        switch result {
+        case let .success(msg):
+            installationMessage = msg
+        case let .failure(error):
+            installationMessage = error.localizedDescription
+        }
+        installationRefreshID = UUID()
+        for delay in [0.6, 1.2] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if !RuntimeEnvironment.isRunningTests {
+                    VoiceShortcutHIDUnixSocketProvider.shared.refreshStatusNow()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    installationRefreshID = UUID()
+                }
+            }
+        }
+    }
+
+    private func workspaceCard<Content: View>(
+        title: String,
+        symbolName: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Label(title, systemImage: symbolName)
+                .font(.subheadline.weight(.semibold))
+            content()
+        }
+        .padding(17)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.black.opacity(0.27))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func aboutLine(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
+                .foregroundStyle(KeymapConsolePalette.secondary)
+                .frame(width: 100, alignment: .leading)
+            Text(value)
+                .font(.body.monospaced())
+            Spacer()
+        }
+    }
+
+    private func openSystemPrivacySettings(anchor: String) {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)"
+        ) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    private var scrollSpeedControl: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("滚屏速度")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(store.scrollLinesPerStep) 行/次")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+
+            HStack(spacing: 10) {
+                Text("慢")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { Double(store.scrollLinesPerStep) },
+                        set: { store.scrollLinesPerStep = Int($0.rounded()) }
+                    ),
+                    in: Double(MappingStore.scrollLinesPerStepRange.lowerBound)...Double(MappingStore.scrollLinesPerStepRange.upperBound),
+                    step: 1
+                )
+                Text("快")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                Button("默认") {
+                    store.scrollLinesPerStep = MappingStore.defaultScrollLinesPerStep
+                }
+                .controlSize(.regular)
+            }
+
+            Text("影响“向上滚屏”和“向下滚屏”预设动作；长按时也会同步加快。")
+                .font(.system(size: 14))
+                .foregroundColor(.secondary)
+        }
+    }
+
+}

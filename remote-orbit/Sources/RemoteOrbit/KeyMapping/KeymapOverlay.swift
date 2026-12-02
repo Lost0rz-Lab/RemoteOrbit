@@ -330,6 +330,7 @@ enum KeymapEditorTransition: Equatable {
     case select(RemoteButton)
     case scope(MappingEditScope)
     case createApplication
+    case settings
 }
 
 struct KeymapRecordingRequest: Equatable, Identifiable {
@@ -353,6 +354,11 @@ final class KeymapOverlaySession: ObservableObject {
     @Published var voiceEditing = false
     @Published var voiceDraftDirty = false
     @Published var voiceApplying = false
+    @Published private(set) var settingsVisible = false
+    @Published var settingsModalActive = false
+    @Published var settingsOperationActive = false
+    var onRecordingChanged: (Bool) -> Void = { _ in }
+    var onAudioChanged: () -> Void = {}
     var runtimeStatuses: () -> [KeymapRuntimeStatus] = { [] }
     var saveVoiceDraftForNavigation: (() -> Void)?
     var discardVoiceDraftForNavigation: (() -> Void)?
@@ -383,7 +389,8 @@ final class KeymapOverlaySession: ObservableObject {
     /// Explicit blank clicks cancel recording first; a pending confirmation
     /// is never replaced or silently discarded by subsequent outside clicks.
     func dismissFromClick(outsidePanel: Bool) {
-        guard pending == nil, !voiceApplying else { return }
+        guard pending == nil, !voiceApplying, !settingsModalActive, !settingsOperationActive else { return }
+        if settingsVisible && !outsidePanel { request(.overview); return }
         if recording != nil || voiceRecordingID != nil { interruptRecording() }
         if outsidePanel { request(.close) }
         else if selection != nil { request(.overview) }
@@ -420,7 +427,21 @@ final class KeymapOverlaySession: ObservableObject {
         perform(.overview)
     }
 
+    func refreshMappingScope() {
+        initialScope = store.activeTemplate(for: route.bundleIdentifier).map {
+            .app(bundleID: $0.appBundleIdentifier, templateID: $0.id)
+        } ?? .global
+        if case let .app(bundleID, _) = scope {
+            scope = store.activeTemplate(for: bundleID).map {
+                .app(bundleID: $0.appBundleIdentifier, templateID: $0.id)
+            } ?? .global
+        }
+        reload()
+    }
+
     func request(_ transition: KeymapEditorTransition) {
+        guard !settingsModalActive, !settingsOperationActive else { return }
+        if settingsVisible && transition == .settings { return }
         if voiceEditing, voiceRecordingID == nil, !voiceApplying, pending == nil {
             if case let .select(button) = transition, button == selection || button == .power { return }
             if case let .scope(target) = transition, target == scope { return }
@@ -456,10 +477,16 @@ final class KeymapOverlaySession: ObservableObject {
         lastRecordingSlot = nil
         switch transition {
         case .close: onClose()
+        case .settings:
+            selection = nil
+            draft = nil
+            settingsVisible = true
         case .overview:
+            settingsVisible = false
             selection = nil
             draft = nil
         case let .select(button):
+            settingsVisible = false
             selection = button
             reload()
         case let .scope(target):
@@ -705,11 +732,14 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
     var isVisible: Bool { panel?.isVisible == true }
 
     func show(store: MappingStore, permitsKeyboardFocus: @escaping () -> Bool = { true },
-              runtimeStatuses: @escaping () -> [KeymapRuntimeStatus] = { [] }) {
+              runtimeStatuses: @escaping () -> [KeymapRuntimeStatus] = { [] },
+              onRecordingChanged: @escaping (Bool) -> Void = { _ in },
+              onAudioChanged: @escaping () -> Void = {}) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
                 self?.show(store: store, permitsKeyboardFocus: permitsKeyboardFocus,
-                           runtimeStatuses: runtimeStatuses)
+                           runtimeStatuses: runtimeStatuses, onRecordingChanged: onRecordingChanged,
+                           onAudioChanged: onAudioChanged)
             }
             return
         }
@@ -730,6 +760,8 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
         )
         let session = KeymapOverlaySession(store: store, route: route)
         session.runtimeStatuses = runtimeStatuses
+        session.onRecordingChanged = onRecordingChanged
+        session.onAudioChanged = onAudioChanged
         session.onClose = { [weak self] in self?.close() }
         panel.permitsKeyboardFocus = permitsKeyboardFocus
         panel.delegate = self
@@ -826,6 +858,9 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
         session?.request(.close)
     }
 
+    func showSettings() { session?.request(.settings) }
+    func showVoiceSettings() { session?.request(.select(.microphone)) }
+
     func close() {
         removeClickMonitors()
         session?.interruptRecording()
@@ -917,6 +952,20 @@ struct KeymapOverlayView: View {
             }
             .padding(.horizontal, widths.padding)
             .padding(.vertical, compact ? 14 : 22)
+            .allowsHitTesting(!session.settingsVisible)
+            .accessibilityHidden(session.settingsVisible)
+            .overlay {
+                if session.settingsVisible {
+                    ZStack {
+                        Color.black.opacity(0.18)
+                            .contentShape(Rectangle())
+                            .onTapGesture { session.dismissFromClick(outsidePanel: false) }
+                        UnifiedSettingsView(store: store, session: session)
+                            .frame(width: min(1180, geometry.size.width - 48),
+                                   height: max(0, geometry.size.height - 48))
+                    }
+                }
+            }
             .background {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture { session.dismissFromClick(outsidePanel: false) }
@@ -942,7 +991,7 @@ struct KeymapOverlayView: View {
         .onExitCommand {
             if session.pending != nil { session.pending = nil }
             else if session.blocksNavigation { session.message = "请先完成或取消当前编辑。" }
-            else if session.selection != nil { session.request(.overview) }
+            else if session.settingsVisible || session.selection != nil { session.request(.overview) }
             else { session.request(.close) }
         }
     }
@@ -1000,14 +1049,14 @@ struct KeymapOverlayView: View {
                 HStack {
                     consoleTitle
                     Spacer()
-                    closeButton
+                    headerActions
                 }
                 applicationHeading
             } else {
                 HStack(alignment: .center, spacing: 12) {
                     consoleTitle.frame(maxWidth: .infinity, alignment: .leading)
                     applicationHeading
-                    closeButton.frame(maxWidth: .infinity, alignment: .trailing)
+                    headerActions.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             scopeControls
@@ -1036,6 +1085,15 @@ struct KeymapOverlayView: View {
             Text(session.scope == .global ? "编辑：通用映射" : "编辑：应用 · \(presentation.scopeName)")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(KeymapConsolePalette.secondary)
+        }
+    }
+
+    private var headerActions: some View {
+        HStack(spacing: 10) {
+            Button { session.request(.settings) } label: {
+                Label("设置", systemImage: "gearshape.fill")
+            }
+            closeButton
         }
     }
 

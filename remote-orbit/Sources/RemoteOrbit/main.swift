@@ -6627,7 +6627,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bindVoiceShortcutPresentation()
         keymapOverlayController.show(store: mappingStore, permitsKeyboardFocus: { [weak self] in
             self?.keymapMayAcquireKeyboardFocus == true
-        }, runtimeStatuses: { [weak self] in self?.keymapRuntimeStatuses() ?? [] })
+        }, runtimeStatuses: { [weak self] in self?.keymapRuntimeStatuses() ?? [] },
+        onRecordingChanged: { [weak self] enabled in self?.ble.setRecordingEnabled(enabled) },
+        onAudioChanged: { [weak self] in self?.refreshAudioDeviceMenus(); self?.updateStatus() })
     }
 
     /// A read-only projection of the same runtime facts used by the status menu.
@@ -6948,11 +6950,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openGeneralSettings() {
-        openSettingsWindow(route: .general)
+        if !keymapOverlayController.isVisible { showKeymapConsole() }
+        keymapOverlayController.showSettings()
     }
 
     @objc private func openVoiceShortcutSettings() {
-        openSettingsWindow(route: .voiceShortcuts)
+        if !keymapOverlayController.isVisible { showKeymapConsole() }
+        keymapOverlayController.showVoiceSettings()
     }
 
     /// Bind the single global configuration authority independently of which
