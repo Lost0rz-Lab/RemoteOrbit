@@ -50,8 +50,16 @@ struct UnifiedSettingsView: View {
         }
     }
 
-    private var operationActive: Bool {
-        isRepairingInstallation || isInstallingVirtualHID || isExportingDiagnostics
+    private var operationActive: Bool { session.settingsOperationActive }
+
+    private func beginOperation() -> Bool {
+        guard !session.settingsOperationActive, !session.settingsModalActive else { return false }
+        session.settingsOperationActive = true
+        return true
+    }
+
+    private func endOperation() {
+        session.settingsOperationActive = false
     }
 
     var body: some View {
@@ -71,20 +79,31 @@ struct UnifiedSettingsView: View {
                     .foregroundStyle(.red).font(.system(size: 14))
             }
             GeometryReader { geometry in
+                ScrollViewReader { proxy in
                 ScrollView {
                     if geometry.size.width >= 820 {
                         HStack(alignment: .top, spacing: 18) {
-                            VStack(spacing: 16) { preferencesCard; audioCard; templatesCard; mappingConfigurationCard }
+                            VStack(spacing: 16) { preferencesCard; audioCard.id("devices"); templatesCard; mappingConfigurationCard }
                                 .frame(maxWidth: .infinity)
-                            VStack(spacing: 16) { installationCard; logsAndDiagnosticsSection }
+                            VStack(spacing: 16) { installationCard.id("installation"); logsAndDiagnosticsSection }
                                 .frame(maxWidth: .infinity)
                         }
                     } else {
                         VStack(spacing: 16) {
-                            preferencesCard; audioCard; templatesCard; installationCard; logsAndDiagnosticsSection; mappingConfigurationCard
+                            preferencesCard; audioCard.id("devices"); templatesCard; installationCard.id("installation"); logsAndDiagnosticsSection; mappingConfigurationCard
                         }
                     }
                     aboutCard.padding(.top, 12)
+                }
+                .disabled(operationActive)
+                .onAppear {
+                    if let target = session.settingsTarget {
+                        DispatchQueue.main.async { proxy.scrollTo(target, anchor: .top) }
+                    }
+                }
+                .onChange(of: session.settingsTarget) { target in
+                    if let target { proxy.scrollTo(target, anchor: .top) }
+                }
                 }
             }
         }
@@ -101,12 +120,20 @@ struct UnifiedSettingsView: View {
         .shadow(color: .black.opacity(0.5), radius: 20)
         .onAppear {
             refreshLiveState(); refreshAudio()
-            applicationChoices = SettingsApplicationCatalog.installedApplicationsChoices()
-            selectedAppID = session.route.bundleIdentifier ?? ""
+            let directories = [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"),
+                               FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+            applicationChoices = Array(Dictionary(directories.flatMap {
+                SettingsApplicationCatalog.installedApplicationsChoices(applicationsDirectoryURL: $0)
+            }.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first }).values)
+            selectedAppID = session.scope.bundleID ?? session.route.bundleIdentifier ?? ""
         }
-        .onChange(of: operationActive) { session.settingsOperationActive = $0 }
         .onChange(of: confirmation != nil) { session.settingsModalActive = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshLiveState() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !operationActive { refreshLiveState(); refreshAudio() }
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            if !operationActive && !session.settingsModalActive { refreshAudio() }
+        }
         .alert(item: $confirmation) { action in
             Alert(title: Text(action.title), message: Text("此操作将改变本机数据。"),
                   primaryButton: .destructive(Text("确认")) {
@@ -309,7 +336,7 @@ struct UnifiedSettingsView: View {
     private var preferencesCard: some View {
         workspaceCard(title: "通用偏好", symbolName: "gearshape") {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
                     Toggle("登录时自动启动", isOn: Binding(
                         get: { launchAtLoginEnabled },
                         set: { value in
@@ -388,7 +415,7 @@ struct UnifiedSettingsView: View {
 
     private var logsAndDiagnosticsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 diagnosticCard(
                     title: "运行日志与诊断记录",
                     detail: AppStorage.formattedSize(AppStorage.logsTotalByteSize()),
@@ -460,7 +487,7 @@ struct UnifiedSettingsView: View {
     }
 
     private func exportDiagnosticBundle() {
-        guard !isExportingDiagnostics else { return }
+        guard !operationActive, !session.settingsModalActive else { return }
         let panel = NSOpenPanel()
         panel.title = "选择诊断包导出目录"
         panel.prompt = "导出到此目录"
@@ -484,12 +511,14 @@ struct UnifiedSettingsView: View {
                 )
                 DispatchQueue.main.async {
                     isExportingDiagnostics = false
+                    endOperation()
                     exportedArchiveURL = archiveURL
                     diagnosticExportMessage = "诊断包已导出：\(archiveURL.lastPathComponent)"
                 }
             } catch {
                 DispatchQueue.main.async {
                     isExportingDiagnostics = false
+                    endOperation()
                     diagnosticExportMessage = "导出诊断包失败：\(error.localizedDescription)"
                 }
             }
@@ -658,7 +687,7 @@ struct UnifiedSettingsView: View {
 
                 Divider()
 
-                HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     Button {
                         beginInstallationRepair()
                     } label: {
@@ -715,19 +744,10 @@ struct UnifiedSettingsView: View {
 
                     if virtualHIDState == .awaitingDriverApproval, InstallationDiagnostics.karabinerManagerInstalled {
                         Button("激活虚拟键盘扩展") {
-                            guard !operationActive else { return }
+                            guard beginOperation() else { return }
                             isInstallingVirtualHID = true
-                            session.settingsOperationActive = true
                             InstallationRepair.activateVirtualHIDDriverExtension { result in
-                                isInstallingVirtualHID = false
-                                session.settingsOperationActive = false
-                                switch result {
-                                case let .success(msg):
-                                    installationMessage = msg
-                                case let .failure(err):
-                                    installationMessage = err.localizedDescription
-                                }
-                                installationRefreshID = UUID()
+                                finishVirtualHIDRepair(result)
                             }
                         }
                         .buttonStyle(KeymapConsoleButtonStyle())
@@ -800,9 +820,8 @@ struct UnifiedSettingsView: View {
     }
 
     private func beginInstallationRepair() {
-        guard !isRepairingInstallation else { return }
+        guard beginOperation() else { return }
         isRepairingInstallation = true
-        session.settingsOperationActive = true
         installationMessage = nil
         AudioPipe.shared.stop()
 
@@ -822,15 +841,14 @@ struct UnifiedSettingsView: View {
                 AudioPipe.shared.restartOutputDevice()
                 installationRefreshID = UUID()
                 isRepairingInstallation = false
-                session.settingsOperationActive = false
+                endOperation()
             }
         }
     }
 
     private func beginVirtualHIDInstallation() {
-        guard !isInstallingVirtualHID else { return }
+        guard beginOperation() else { return }
         isInstallingVirtualHID = true
-        session.settingsOperationActive = true
         installationMessage = nil
 
         InstallationRepair.reinstallBundledVirtualHIDStack { result in
@@ -839,9 +857,8 @@ struct UnifiedSettingsView: View {
     }
 
     private func beginVirtualHIDHelperUpdate() {
-        guard !isInstallingVirtualHID else { return }
+        guard beginOperation() else { return }
         isInstallingVirtualHID = true
-        session.settingsOperationActive = true
         installationMessage = nil
 
         InstallationRepair.updateBundledHIDHelperDaemon { result in
@@ -850,7 +867,6 @@ struct UnifiedSettingsView: View {
     }
 
     private func finishVirtualHIDRepair(_ result: Result<String, Error>) {
-        isInstallingVirtualHID = false
         switch result {
         case let .success(msg):
             installationMessage = msg
@@ -865,6 +881,10 @@ struct UnifiedSettingsView: View {
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     installationRefreshID = UUID()
+                    if delay == 1.2 {
+                        isInstallingVirtualHID = false
+                        endOperation()
+                    }
                 }
             }
         }

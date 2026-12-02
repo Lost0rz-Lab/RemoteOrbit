@@ -93,7 +93,7 @@ enum VoiceHUDProjection {
                 ? .recording
                 : .voiceAudioReady
         case .draining:
-            return .pending
+            return .ending
         }
     }
 }

@@ -132,3 +132,6 @@ New source is named SettingsUnifiedView.swift to stay within existing Settings*.
 
 ## R1 transactional settings
 Interactive template/pin/reset/scroll/import mutations write a candidate atomically before publishing; contextual button edits share the writer. Legacy load/migration and test fixture APIs remain. New templates inherit raw global gesture profiles. Failed writes surface in the settings UI. No power-specific behavior changed.
+
+## R2 settings operation and HUD consolidation
+Settings maintenance has one synchronous exclusive session gate through final device reprobe. Device state refreshes only while settings view is mounted. Status chips link to devices/installation/voice. Scan standard, system, and user Applications directories, use vertical maintenance controls. HUD forces dark appearance and graphite glass with 18/16pt typography; active confirmed recording and success green, pending/audio-ready-unconfirmed/draining amber, error red. Preserve the receiver-confirmed green contract and no input focus change. No change to power routing or frozen map geometry.

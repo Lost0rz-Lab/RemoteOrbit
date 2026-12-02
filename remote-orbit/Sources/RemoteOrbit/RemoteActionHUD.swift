@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// A small, non-interactive overlay for confirming the action selected by a
 /// physical remote button. It does not activate RemoteOrbit or run a polling
@@ -8,6 +9,7 @@ enum RemoteActionHUDState: Equatable {
     case voiceStarting
     case voiceAudioReady
     case recording
+    case ending
     case queued
     case success
     case failure
@@ -18,6 +20,7 @@ enum RemoteActionHUDState: Equatable {
         case .voiceStarting: return "等待输入法"
         case .voiceAudioReady: return "音频已就绪"
         case .recording: return "正在语音中"
+        case .ending: return "收尾中"
         case .queued: return "已排队"
         case .success: return "已执行"
         case .failure: return "执行失败"
@@ -26,19 +29,19 @@ enum RemoteActionHUDState: Equatable {
 
     var color: NSColor {
         switch self {
-        case .pending: return .systemYellow
-        case .voiceStarting: return .systemYellow
-        case .voiceAudioReady: return .systemBlue
-        case .recording: return .systemGreen
-        case .queued: return .systemBlue
-        case .success: return .systemGreen
-        case .failure: return .systemRed
+        case .recording, .success:
+            return NSColor(KeymapConsolePalette.green)
+        case .pending, .voiceStarting, .voiceAudioReady, .ending, .queued:
+            return NSColor(srgbRed: 1, green: 0.80, blue: 0.28, alpha: 1)
+        case .failure:
+            return NSColor(srgbRed: 1, green: 0.42, blue: 0.42, alpha: 1)
         }
     }
+
 }
 
 final class RemoteActionHUD {
-    private let panelSize = NSSize(width: 248, height: 40)
+    private let panelSize = NSSize(width: 430, height: 78)
     private var panel: NSPanel?
     private var dismissWorkItem: DispatchWorkItem?
 
@@ -98,54 +101,58 @@ final class RemoteActionHUD {
         content.blendingMode = .behindWindow
         content.state = .active
         content.wantsLayer = true
-        content.layer?.cornerRadius = 9
+        content.appearance = NSAppearance(named: .darkAqua)
+        content.layer?.cornerRadius = 16
         content.layer?.masksToBounds = true
-        // The visual effect is the surface. Do not add a white fill or border:
-        // on dark desktops that makes the overlay look like a large opaque
-        // card instead of a compact frosted-glass hint.
+        content.layer?.borderWidth = 1
+        content.layer?.borderColor = NSColor.white.withAlphaComponent(0.30).cgColor
+        let graphite = NSView(frame: content.bounds)
+        graphite.autoresizingMask = [.width, .height]
+        graphite.wantsLayer = true
+        graphite.layer?.backgroundColor = NSColor(KeymapConsolePalette.background).withAlphaComponent(0.72).cgColor
+        content.addSubview(graphite)
 
         let marker = NSImageView(image: markerImage(for: state))
-        marker.contentTintColor = NSColor.white.withAlphaComponent(0.96)
+        marker.contentTintColor = state.color
         marker.imageScaling = .scaleProportionallyUpOrDown
         marker.translatesAutoresizingMaskIntoConstraints = false
 
         let title = NSTextField(labelWithString: "\(button.displayName) · \(gesture)")
-        title.alignment = .center
-        title.font = .systemFont(ofSize: 11, weight: .semibold)
+        title.alignment = .left
+        title.font = .systemFont(ofSize: 18, weight: .semibold)
         title.textColor = NSColor.white.withAlphaComponent(0.96)
         title.lineBreakMode = .byTruncatingTail
 
         let detail = NSTextField(labelWithString: "\(action) · \(state.title)")
-        detail.alignment = .center
-        detail.font = .systemFont(ofSize: 9, weight: .medium)
+        detail.alignment = .left
+        detail.font = .systemFont(ofSize: 16, weight: .medium)
         detail.textColor = state.color.withAlphaComponent(0.92)
         detail.lineBreakMode = .byTruncatingTail
 
         let textStack = NSStackView(views: [title, detail])
         textStack.orientation = .vertical
         textStack.alignment = .leading
-        textStack.spacing = 1
+        textStack.spacing = 5
         textStack.translatesAutoresizingMaskIntoConstraints = false
 
         let row = NSStackView(views: [marker, textStack])
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 7
+        row.spacing = 14
         row.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(row)
         NSLayoutConstraint.activate([
-            marker.widthAnchor.constraint(equalToConstant: 15),
-            marker.heightAnchor.constraint(equalToConstant: 15),
-            row.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 10),
-            row.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -10),
-            row.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            marker.widthAnchor.constraint(equalToConstant: 28),
+            marker.heightAnchor.constraint(equalToConstant: 28),
+            row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             row.centerYAnchor.constraint(equalTo: content.centerYAnchor),
         ])
 
         panel.contentView = content
         panel.setContentSize(panelSize)
         position(panel)
-        panel.orderFrontRegardless()
+        if !panel.isVisible { panel.orderFrontRegardless() }
 
         // A gesture-enabled button is undecided between single, double, and
         // long press at the first down edge. Keep that pending state visible
@@ -161,7 +168,7 @@ final class RemoteActionHUD {
             }
         }
         dismissWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (state == .failure ? 2.5 : 1.5), execute: work)
     }
 
     private func dismissNow() {
@@ -177,6 +184,7 @@ final class RemoteActionHUD {
         case .voiceStarting: symbolName = "waveform"
         case .voiceAudioReady: symbolName = "waveform"
         case .recording: symbolName = "waveform"
+        case .ending: symbolName = "hourglass"
         case .queued: symbolName = "clock"
         case .success: symbolName = "checkmark"
         case .failure: symbolName = "exclamationmark"
@@ -194,6 +202,7 @@ final class RemoteActionHUD {
             backing: .buffered,
             defer: false
         )
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isFloatingPanel = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]

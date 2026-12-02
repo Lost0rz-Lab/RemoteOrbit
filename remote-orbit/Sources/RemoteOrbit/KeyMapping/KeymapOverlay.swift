@@ -332,6 +332,7 @@ enum KeymapEditorTransition: Equatable {
     case scope(MappingEditScope)
     case createApplication
     case settings
+    case settingsAt(String)
     case pin(RemoteButton, GlobalMappingSlot, Bool)
 }
 
@@ -357,6 +358,7 @@ final class KeymapOverlaySession: ObservableObject {
     @Published var voiceDraftDirty = false
     @Published var voiceApplying = false
     @Published private(set) var settingsVisible = false
+    @Published var settingsTarget: String?
     @Published var settingsModalActive = false
     @Published var settingsOperationActive = false
     var onRecordingChanged: (Bool) -> Void = { _ in }
@@ -504,6 +506,12 @@ final class KeymapOverlaySession: ObservableObject {
         case .settings:
             selection = nil
             draft = nil
+            settingsTarget = nil
+            settingsVisible = true
+        case let .settingsAt(target):
+            selection = nil
+            draft = nil
+            settingsTarget = target
             settingsVisible = true
         case .overview:
             settingsVisible = false
@@ -1460,7 +1468,10 @@ struct KeymapOverlayView: View {
                 .lineLimit(1)
                 .frame(height: 22)
                 .help(session.message ?? "")
-            KeymapRuntimeStatusBar(provider: session.runtimeStatuses, availableWidth: availableWidth)
+            KeymapRuntimeStatusBar(provider: session.runtimeStatuses, availableWidth: availableWidth) { status in
+                if status.id == "voice" { session.request(.select(.microphone)) }
+                else { session.request(.settingsAt(status.id == "audio" || status.id == "ble" || status.id == "hid" ? "devices" : "installation")) }
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -1888,6 +1899,7 @@ private struct KeymapVoiceEditor: View {
 private struct KeymapRuntimeStatusBar: View {
     let provider: () -> [KeymapRuntimeStatus]
     let availableWidth: CGFloat
+    let onSelect: (KeymapRuntimeStatus) -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -1900,7 +1912,10 @@ private struct KeymapRuntimeStatusBar: View {
                     let count = KeymapOverlayLayout.statusColumnCount(availableWidth: availableWidth - 28)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8, alignment: .leading), count: count),
                               alignment: .leading, spacing: 8) {
-                        ForEach(statuses) { status in chip(status) }
+                        ForEach(statuses) { status in
+                            Button { onSelect(status) } label: { chip(status).contentShape(Rectangle()) }
+                                .buttonStyle(.plain)
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
