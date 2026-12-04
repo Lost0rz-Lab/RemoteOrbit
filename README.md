@@ -4,7 +4,7 @@ RemoteOrbit 把 Xiaomi Bluetooth Voice Remote 2 Pro 的蓝牙 ATVV 语音链路�
 
 ## 当前源码基线
 
-- `main` 源码版本元数据：`0.2.16` / Build `45`。
+- `main` 源码版本元数据：`0.2.17` / Build `46`。
 - 版本元数据来自 `remote-orbit/Packaging/Info.plist`；已发布版本以 GitHub Releases 为准，不在本文件复制“最新 Release”状态。
 - `AGENTS.md` 记录 RemoteOrbit 专属的产品行为、硬件边界与运行安全约束。
 - 项目结构与源码/测试入口见 [`docs/DOMAIN_MAP.md`](docs/DOMAIN_MAP.md)。

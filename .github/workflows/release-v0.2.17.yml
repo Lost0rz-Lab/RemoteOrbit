@@ -1,0 +1,114 @@
+name: RemoteOrbit v0.2.17 Release
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-v0.2.17.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: remoteorbit-release-v0.2.17
+  cancel-in-progress: false
+env:
+  RELEASE_TAG: v0.2.17
+  RELEASE_VERSION: 0.2.17
+  RELEASE_BUILD: '46'
+  DMG_NAME: RemoteOrbit-0.2.17.dmg
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    name: Verify, build and publish exact main release
+    runs-on: macos-26
+    timeout-minutes: 65
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout exact main source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify baseline and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' remote-orbit/Packaging/Info.plist)" = "$RELEASE_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' remote-orbit/Packaging/Info.plist)" = "$RELEASE_BUILD"
+          xcodebuild -version
+          swift --version
+      - name: Protocol self-tests
+        run: ./remote-orbit/run-self-tests.sh
+      - name: Full Swift tests
+        working-directory: remote-orbit
+        run: swift test
+      - name: Build optimized Release DMG
+        run: ./package-dmg.sh
+      - name: Verify production distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=remote-orbit/dist/RemoteOrbit.app
+          plist="$app/Contents/Info.plist"
+          test -f "dist/$DMG_NAME"
+          test -x "$app/Contents/MacOS/RemoteOrbit"
+          test -x "$app/Contents/Helpers/RemoteOrbitHIDHelperDaemon"
+          test -d "$app/Contents/Resources/RemoteOrbitAudio.driver"
+          test -f "$app/Contents/Resources/Karabiner-DriverKit-VirtualHIDDevice-8.6.0.pkg"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.lost0rz.RemoteOrbit
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$RELEASE_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$RELEASE_BUILD"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :RemoteOrbitDiagnosticSourceHead' "$plist")" = "$GITHUB_SHA"
+          for binary in "$app/Contents/MacOS/RemoteOrbit" "$app/Contents/Helpers/RemoteOrbitHIDHelperDaemon"; do
+            archs="$(lipo -archs "$binary")"
+            [[ "$archs" == 'arm64 x86_64' || "$archs" == 'x86_64 arm64' ]]
+          done
+          codesign --verify --deep --strict "$app"
+          hdiutil verify "dist/$DMG_NAME"
+          (cd dist; shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256"; shasum -a 256 -c "$DMG_NAME.sha256")
+          test -z "$(git status --porcelain --untracked-files=no)"
+          cat "dist/$DMG_NAME.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve verified DMG
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: RemoteOrbit-v0.2.17-Release
+          path: |
+            dist/RemoteOrbit-0.2.17.dmg
+            dist/RemoteOrbit-0.2.17.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish verified assets atomically via draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          # Never replace a published version or move an existing tag.
+          existing="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq '.[] | select(.tagName == "v0.2.17") | .isDraft')"
+          if [[ "$existing" == false ]]; then
+            echo "Version already published; refusing overwrite" >&2
+            exit 1
+          fi
+          if [[ "$existing" == true ]]; then
+            test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
+          else
+            # A pre-existing tag must point at this exact commit.
+            if ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha 2>/dev/null)"; then
+              test "$ref" = "$GITHUB_SHA"
+            fi
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "RemoteOrbit $RELEASE_TAG" --notes-file docs/releases/v0.2.17.md --draft
+          fi
+          gh release upload "$RELEASE_TAG" "dist/$DMG_NAME" "dist/$DMG_NAME.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          # Verify both draft assets by downloading and checking the published bytes before making it public.
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf "$verify_dir"' EXIT
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$DMG_NAME" --pattern "$DMG_NAME.sha256" --dir "$verify_dir"
+          (cd "$verify_dir"; shasum -a 256 -c "$DMG_NAME.sha256")
+          cmp "dist/$DMG_NAME.sha256" "$verify_dir/$DMG_NAME.sha256"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease,assets

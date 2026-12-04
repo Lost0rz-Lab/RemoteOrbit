@@ -5606,6 +5606,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
+    // Swift 6.3.3's Release SIL CopyPropagation pass crashes when it
+    // inlines the VoiceShortcutBinding borrow into the BLE edge handler.
+    // Keep this tiny read-only projection at a call boundary; preserve the
+    // original mapping-enabled short circuit and pure-modifier-only policy.
+    @inline(never)
+    private func isBLEFallbackHardwareTriggerAlreadyDown() -> Bool {
+        guard isVoiceHIDMappingEnabled(),
+              let key = currentVoiceInputProfile.triggerKey else { return false }
+        return hardwareModifierFlagsProvider().contains(key.cgEventFlag)
+    }
+
     func handleBLEPhysicalHTTVoiceEdge(isDown: Bool) {
         if isDown {
             bleFallbackReleaseWatchdog?.cancel()
@@ -5621,10 +5632,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   isSecureEventInputActive() || (!RuntimeEnvironment.isRunningTests && !hidMonitor.isRunning) else {
                 return
             }
-            let alreadyDown = isVoiceHIDMappingEnabled()
-                && (currentVoiceInputProfile.triggerKey.map {
-                    hardwareModifierFlagsProvider().contains($0.cgEventFlag)
-                } ?? false)
+            let alreadyDown = isBLEFallbackHardwareTriggerAlreadyDown()
             secureInputBLEVoicePressActive = true
             beginVoicePress(
                 targetApplicationBundleIdentifier: nil,
