@@ -57,16 +57,16 @@ final class RollingTextLogWriter: @unchecked Sendable {
         }
     }
 
-    func clear(reopenIfEnabled: @escaping () -> Bool) {
+    @discardableResult
+    func clear(reopenIfEnabled: @escaping () -> Bool) -> [String] {
         writerQueue.sync {
             closeHandleLocked()
-            let fm = FileManager.default
-            try? fm.removeItem(at: fileURL)
-            try? fm.removeItem(at: rotatedFileURL)
+            let failures = [fileURL, rotatedFileURL].compactMap(AppStorage.removeFileReportingFailure)
             currentBytes = 0
             if reopenIfEnabled() {
                 openHandleIfNeededLocked()
             }
+            return failures
         }
     }
 
@@ -153,7 +153,8 @@ enum Log {
         writer.flush()
     }
 
-    static func clear() {
+    @discardableResult
+    static func clear() -> [String] {
         writer.clear { AppStorage.loggingEnabled }
     }
 

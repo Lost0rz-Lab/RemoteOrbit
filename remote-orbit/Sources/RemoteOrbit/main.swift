@@ -4452,10 +4452,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let voiceReceiverReadinessMonitor = VoiceReceiverReadinessMonitor()
     private var lastReceiverReadiness: VoiceReceiverReadiness = .inactive
     private let keymapOverlayController = KeymapOverlayController()
-    /// The contextual mapping overlay is a press-and-hold surface. Keep the
-    /// originating button so its release can dismiss only its own overlay.
-    private var contextualOverlayButton: RemoteButton?
-    private var contextualOverlayAutoDismissWorkItem: DispatchWorkItem?
+    // Re-arm inspection on release without dismissing the interactive panel.
+    private var keymapInvocationGate = KeymapInvocationGate()
     /// Buttons that were physically held when HID disappeared. Their next
     /// report is a transport re-announcement, not a new click; keep the
     /// marker until the matching release arrives.
@@ -5691,6 +5689,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             print("[VOICE] press rejected during trigger reconfiguration or runtime lock")
             return
         }
+        keymapOverlayController.yieldKeyboardForExternalInput()
         let gestureID = UUID()
         let occurrenceUptime = diagnosticUptimeProvider()
         let hidConnectedAtEntry = hidConnected
@@ -5849,6 +5848,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) ?? "none"
             diagnosticLogger.startRun(fields: runStartFields)
         }
+        bindVoiceShortcutPresentation()
         _ = restoreVoiceTriggerRuntime()
         if diagnosticsEnabled {
             let sourceHead = Bundle.main.object(
@@ -5941,6 +5941,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(qaTapRecreation)
         menu.addItem(.separator())
 #endif
+
+        let keymapConsole = NSMenuItem(
+            title: "快捷映射控制台…",
+            action: #selector(openKeymapConsole),
+            keyEquivalent: ""
+        )
+        keymapConsole.target = self
+        menu.addItem(keymapConsole)
 
         let controlCenter = NSMenuItem(
             title: "打开设置…",
@@ -6186,31 +6194,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.buttonGestureRecognizer.cancelAll()
                 self.repeatGestureHUDButtons.removeAll()
                 self.actionHUD.dismiss()
-                if let button = self.contextualOverlayButton {
-                    if self.reconnectHeldButtons.contains(button) {
-                        // A long-held button can outlive the BLE HID link's
-                        // supervision timeout. Keep the press-and-hold panel
-                        // alive and let the first post-reconnect report decide
-                        // whether the physical key was released.
-                        print(
-                            "[KEYMAP] HID 断开，保留 \(button.displayName) 浮层；"
-                                + "等待真实 button up，不合成释放"
-                        )
-                    } else {
-                        // If the panel's source button was not held at the
-                        // moment of removal, it is safe to close it. This is
-                        // the only disconnect path that dismisses the panel;
-                        // a held long press remains tied to release.
-                        self.closeTransientContextualOverlay()
-                        self.contextualOverlayButton = nil
-                        print(
-                            "[KEYMAP] HID 断开且 \(button.displayName) 未按下，"
-                                + "隐藏当前快捷映射浮层"
-                        )
-                    }
-                } else {
-                    self.closeTransientContextualOverlay()
-                }
+                self.keymapInvocationGate.preserveHeld(self.reconnectHeldButtons)
             } else if !self.reconnectHeldButtons.isEmpty {
                 print("[HID] reconnected; waiting for held-button release")
             }
@@ -6223,6 +6207,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hidMonitor.onButtonEdgeSuppressed = { [weak self] button, isDown in
             if isDown {
                 self?.mappingStore.cancelPress(for: button)
+            } else {
+                self?.keymapInvocationGate.release(button)
             }
             print(
                 "[HID] debounce suppressed: \(button.displayName) "
@@ -6231,11 +6217,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         hidMonitor.onButtonEdgeAt = { [weak self] button, isDown, timestamp in
             guard let self else { return }
-            // Dismiss before resolving the release mapping. The active
-            // template may have changed while the overlay was visible, and a
-            // disabled/re-routed release must never strand the panel.
+            // Release re-arms inspection even if the mapping changed.
             if !isDown {
-                self.dismissContextualOverlay(for: button)
+                self.keymapInvocationGate.release(button)
             }
             if self.reconnectHeldButtons.contains(button) {
                 if isDown {
@@ -6246,7 +6230,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 self.reconnectHeldButtons.remove(button)
-                self.dismissContextualOverlay(for: button)
                 print("[HID] \(button.displayName) reconnect release recovered")
                 return
             }
@@ -6281,10 +6264,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let binding: ButtonBinding
             let targetApplicationBundleIdentifier: String?
             if isDown {
-                if self.contextualOverlayAutoDismissWorkItem != nil,
-                   self.contextualOverlayButton == nil {
-                    self.closeTransientContextualOverlay()
-                }
                 binding = self.mappingStore.beginPress(for: button)
                 targetApplicationBundleIdentifier = self.mappingStore
                     .activePressApplicationBundleIdentifier(for: button)
@@ -6345,7 +6324,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.buttonGestureRecognizer.handleUp(button: button, at: timestamp)
                     _ = self.mappingStore.endPress(for: button)
                     self.repeatGestureHUDButtons.remove(button)
-                    self.dismissContextualOverlay(for: button)
                     return
                 }
                 binding = self.mappingStore.endPress(for: button)
@@ -6362,6 +6340,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ) {
                     return
                 }
+                self.keymapOverlayController.yieldKeyboardForExternalInput()
                 let sent = KeyInjector.send(
                     binding,
                     targetApplicationBundleIdentifier: self.mappingStore
@@ -6391,7 +6370,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         "[KEY] \(button.displayName) scroll cancel → \(binding.displayName); sent=\(sent)"
                     )
                 }
-                self.dismissContextualOverlay(for: button)
                 let sent = KeyInjector.sendUp(binding)
                 print("[KEY] \(button.displayName) up → \(binding.displayName); sent=\(sent)")
             }
@@ -6450,6 +6428,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if case let .shortcut(_, trigger) = binding, trigger != .repeatWhileHeld {
                 return
             }
+            if self.handleContextualAction(binding, button: button, gesture: "按住重复", holdBound: true) {
+                return
+            }
+            self.keymapOverlayController.yieldKeyboardForExternalInput()
             let sent = KeyInjector.send(
                 binding,
                 targetApplicationBundleIdentifier: self.mappingStore
@@ -6572,6 +6554,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        keymapOverlayController.yieldKeyboardForExternalInput()
         let sent = KeyInjector.send(
             binding,
             targetApplicationBundleIdentifier: event.context
@@ -6617,42 +6600,67 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) -> Bool {
         guard case .preset(.inspectCurrentKeymap) = binding else { return false }
         actionHUD.dismiss()
-        contextualOverlayAutoDismissWorkItem?.cancel()
-        contextualOverlayAutoDismissWorkItem = nil
+        guard keymapInvocationGate.accept(button, isHeld: holdBound) else { return true }
 
-        if !holdBound && keymapOverlayController.isVisible {
-            keymapOverlayController.close()
-            contextualOverlayButton = nil
-            print("[KEYMAP] \(button.displayName) \(gesture) → 隐藏当前快捷映射")
-            return true
-        }
-
-        keymapOverlayController.show(store: mappingStore)
-        if holdBound {
-            contextualOverlayButton = button
+        if keymapOverlayController.isVisible {
+            keymapOverlayController.requestClose()
+            print("[KEYMAP] \(button.displayName) \(gesture) → 请求关闭当前快捷映射")
         } else {
-            contextualOverlayButton = nil
-            let work = DispatchWorkItem { [weak self] in
-                self?.closeTransientContextualOverlay()
-            }
-            contextualOverlayAutoDismissWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+            showKeymapConsole()
+            print("[KEYMAP] \(button.displayName) \(gesture) → 显示当前快捷映射")
         }
-        print("[KEYMAP] \(button.displayName) \(gesture) → 显示当前快捷映射")
         return true
     }
 
-    private func closeTransientContextualOverlay() {
-        contextualOverlayAutoDismissWorkItem?.cancel()
-        contextualOverlayAutoDismissWorkItem = nil
-        keymapOverlayController.close()
+    private var keymapMayAcquireKeyboardFocus: Bool {
+        !voicePress.hasVoiceKeyHeldForReconfiguration
+            && !voicePress.hasReleaseOrTailOwnershipForReconfiguration
+            && !voicePress.hasUnresolvedVoiceShortcutOwnership
+            && !filter.isVoiceKeyHeld
+            && !filter.hasActiveHardwareTriggerOwnership
+            && !filter.isSyntheticTriggerDown
+            && !filter.hasSyntheticTriggerOwnership
+            && voiceFocusTransactions.activeGestureID == nil
     }
 
-    private func dismissContextualOverlay(for button: RemoteButton) {
-        guard contextualOverlayButton == button else { return }
-        closeTransientContextualOverlay()
-        contextualOverlayButton = nil
-        print("[KEYMAP] \(button.displayName) 松开 → 隐藏当前快捷映射")
+    private func showKeymapConsole() {
+        bindVoiceShortcutPresentation()
+        keymapOverlayController.show(store: mappingStore, permitsKeyboardFocus: { [weak self] in
+            self?.keymapMayAcquireKeyboardFocus == true
+        }, runtimeStatuses: { [weak self] in self?.keymapRuntimeStatuses() ?? [] },
+        onRecordingChanged: { [weak self] enabled in self?.ble.setRecordingEnabled(enabled) },
+        onAudioChanged: { [weak self] in self?.refreshAudioDeviceMenus(); self?.updateStatus() })
+    }
+
+    /// A read-only projection of the same runtime facts used by the status menu.
+    /// BLE standby is normal until voice transport is requested.
+    private func keymapRuntimeStatuses() -> [KeymapRuntimeStatus] {
+        let audio = AudioPipe.shared.isOutputReady
+        let monitoring = HIDMonitor.isInputMonitoringGranted
+        let accessibility = KeyInjector.isAccessibilityTrusted
+        let secure = isSecureEventInputActive()
+        let voiceLocked = voiceTriggerRuntimeLocked || voiceShortcutReadOnlyReason != nil
+        return [
+            .init(id: "hid", title: "遥控器 HID", detail: hidConnected ? "已连接" : "未连接",
+                  level: hidConnected ? .ready : .problem),
+            .init(id: "ble", title: "语音 BLE", detail: remoteStreaming ? "传输中" : (bleConnected ? "已连接" : (hidConnected ? "待唤起" : "未连接")),
+                  level: remoteStreaming || bleConnected ? .ready : (hidConnected ? .standby : .problem)),
+            .init(id: "audio", title: "音频设备", detail: audio ? "已就绪" : "未就绪",
+                  level: audio ? .ready : .problem),
+            .init(id: "monitor", title: "输入监控", detail: monitoring ? "已授权" : "需授权",
+                  level: monitoring ? .ready : .problem),
+            .init(id: "accessibility", title: "辅助功能", detail: accessibility ? "已授权" : "需授权",
+                  level: accessibility ? .ready : .problem),
+            .init(id: "secure", title: "安全输入", detail: secure ? "激活 · 普通按键受限" : "未激活",
+                  level: secure ? .warning : .ready),
+            .init(id: "voice", title: "语音配置", detail: voiceLocked ? "运行时锁定" : (voiceTriggerReconfigurationInProgress ? "切换中" : "可配置"),
+                  level: voiceLocked ? .problem : (voiceTriggerReconfigurationInProgress ? .standby : .ready))
+        ]
+    }
+
+    @objc private func openKeymapConsole() {
+        if keymapOverlayController.isVisible { keymapOverlayController.requestClose() }
+        else { showKeymapConsole() }
     }
 
     private func actionHUDState(
@@ -6729,7 +6737,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func selectVoiceInputProfile(_ sender: NSMenuItem) {
-        guard let profileID = sender.representedObject as? String,
+        guard !keymapOverlayController.settingsMaintenanceActive,
+              let profileID = sender.representedObject as? String,
               let profile = currentVoiceShortcutSnapshot.entries
                 .first(where: { $0.id == profileID })?.profile
         else { return }
@@ -6773,14 +6782,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func selectAudioInput(_ sender: NSMenuItem) {
-        guard let identifier = sender.representedObject as? String else { return }
+        guard !keymapOverlayController.settingsMaintenanceActive,
+              let identifier = sender.representedObject as? String else { return }
         _ = SystemAudioDeviceManager.selectInput(identifier: identifier)
         refreshAudioDeviceMenus()
         updateStatus()
     }
 
     @objc private func selectAudioOutput(_ sender: NSMenuItem) {
-        guard let identifier = sender.representedObject as? String else { return }
+        guard !keymapOverlayController.settingsMaintenanceActive,
+              let identifier = sender.representedObject as? String else { return }
         _ = SystemAudioDeviceManager.selectOutput(identifier: identifier)
         refreshAudioDeviceMenus()
         updateStatus()
@@ -6917,8 +6928,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voiceFocusSafetyWorkItem?.cancel()
         voiceFocusSafetyWorkItem = nil
         voiceFocusTransactions.cancelAll()
-        closeTransientContextualOverlay()
-        contextualOverlayButton = nil
+        keymapOverlayController.close()
+        keymapInvocationGate.reset()
         reconnectHeldButtons.removeAll()
         voicePress.stop()
         if !RuntimeEnvironment.isRunningTests {
@@ -6942,26 +6953,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openGeneralSettings() {
-        openSettingsWindow(route: .general)
+        if !keymapOverlayController.isVisible { showKeymapConsole() }
+        keymapOverlayController.showSettings()
     }
 
     @objc private func openVoiceShortcutSettings() {
-        openSettingsWindow(route: .voiceShortcuts)
+        if !keymapOverlayController.isVisible { showKeymapConsole() }
+        keymapOverlayController.showVoiceSettings()
     }
 
-    private func openSettingsWindow(route: SettingsEntryRoute) {
+    /// Bind the single global configuration authority independently of which
+    /// UI opens first. A default presentation callback is deliberately locked.
+    private func bindVoiceShortcutPresentation() {
         voiceShortcutPresentation.updateSnapshot = { [weak self] snapshot, completion in
             self?.updateVoiceShortcutSnapshot(snapshot, completion: completion)
                 ?? completion(.locked)
         }
-        SettingsWindow.open(
-            store: mappingStore,
-            route: route,
-            onRecordingChanged: { [weak self] enabled in
-                self?.ble.setRecordingEnabled(enabled)
-            }
-        )
     }
+
 
 }
 

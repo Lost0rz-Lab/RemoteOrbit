@@ -275,4 +275,93 @@ final class ShortcutCaptureMonitorTests: XCTestCase {
         }
         return .flagsChanged(keyCode: keyCode, modifier: modifier, label: label, isDown: isDown)
     }
+
+    func testExternalCancellationDrainsOnlyPreviouslyOwnedKeys() {
+        var machine = ShortcutCaptureStateMachine()
+        XCTAssertTrue(machine.handle(modifierInput(55, isDown: true)).shouldSuppress)
+        XCTAssertTrue(machine.handle(.keyDown(keyCode: 0, keyLabel: "A", modifiers: .command, isRepeat: false)).shouldSuppress)
+        XCTAssertFalse(machine.requestCancel(releaseOnly: true).didStop)
+        XCTAssertTrue(machine.handle(.keyDown(keyCode: 0, keyLabel: "A", modifiers: .command, isRepeat: true)).shouldSuppress)
+        XCTAssertFalse(machine.handle(.keyDown(keyCode: 11, keyLabel: "B", modifiers: [], isRepeat: false)).shouldSuppress)
+        XCTAssertFalse(machine.handle(.keyUp(keyCode: 11)).shouldSuppress)
+        XCTAssertFalse(machine.handle(modifierInput(58, isDown: true)).shouldSuppress)
+        XCTAssertFalse(machine.handle(modifierInput(58, isDown: false)).shouldSuppress)
+        XCTAssertTrue(machine.handle(.keyUp(keyCode: 0)).shouldSuppress)
+        // The same key can be pressed anew after its owned release.
+        XCTAssertFalse(machine.handle(.keyDown(keyCode: 0, keyLabel: "A", modifiers: [], isRepeat: false)).shouldSuppress)
+        XCTAssertFalse(machine.handle(.keyUp(keyCode: 0)).shouldSuppress)
+        let finish = machine.handle(modifierInput(55, isDown: false))
+        XCTAssertTrue(finish.shouldSuppress)
+        XCTAssertTrue(finish.didStop)
+        XCTAssertNil(finish.committed)
+        XCTAssertNil(finish.voiceCommitted)
+    }
+
+    func testExternalCancellationOfPureModifierPassesNewVoiceInput() {
+        var machine = ShortcutCaptureStateMachine()
+        XCTAssertTrue(machine.handle(modifierInput(55, isDown: true)).shouldSuppress)
+        XCTAssertFalse(machine.requestCancel(releaseOnly: true).didStop)
+        // Ordinary stop() can call cancel again without widening drain ownership.
+        XCTAssertFalse(machine.requestCancel().didStop)
+        XCTAssertFalse(machine.handle(.synthetic).shouldSuppress)
+        XCTAssertFalse(machine.handle(modifierInput(58, isDown: true)).shouldSuppress)
+        let finish = machine.handle(modifierInput(55, isDown: false))
+        XCTAssertTrue(finish.didStop)
+        XCTAssertNil(finish.committed)
+        XCTAssertFalse(machine.handle(modifierInput(58, isDown: false)).shouldSuppress)
+    }
+
+    func testExternalCancellationBeforeCaptureHasNoDrain() {
+        var machine = ShortcutCaptureStateMachine(initiallyHeldModifiers: .command)
+        XCTAssertTrue(machine.requestCancel(releaseOnly: true).didStop)
+        XCTAssertFalse(machine.handle(modifierInput(55, isDown: false)).shouldSuppress)
+        XCTAssertEqual(machine.phase, .inactive)
+    }
+
+    func testCancelledModifierOnlyGestureWaitsForAllAdditionalKeys() {
+        var machine = ShortcutCaptureStateMachine()
+        _ = machine.handle(modifierInput(55, isDown: true))
+        XCTAssertFalse(machine.requestCancel().didStop)
+        XCTAssertTrue(machine.handle(.keyDown(keyCode: 11, keyLabel: "B", modifiers: .command, isRepeat: false)).shouldSuppress)
+        XCTAssertFalse(machine.handle(modifierInput(55, isDown: false)).didStop)
+        let finish = machine.handle(.keyUp(keyCode: 11))
+        XCTAssertTrue(finish.shouldSuppress)
+        XCTAssertTrue(finish.didStop)
+        XCTAssertNil(finish.committed)
+    }
+
+    func testCancelledDrainRecoveryRequiresPhysicalNeutral() {
+        var machine = ShortcutCaptureStateMachine()
+        _ = machine.handle(.keyDown(keyCode: 0, keyLabel: "A", modifiers: [], isRepeat: false))
+        _ = machine.requestCancel(releaseOnly: true)
+        XCTAssertFalse(machine.recoverCancelledDrain(isPhysicallyDown: { $0 == 0 }))
+        XCTAssertTrue(machine.recoverCancelledDrain(isPhysicallyDown: { _ in false }))
+        XCTAssertEqual(machine.phase, .inactive)
+        XCTAssertFalse(machine.handle(.keyDown(keyCode: 11, keyLabel: "B", modifiers: [], isRepeat: false)).shouldSuppress)
+    }
+
+    func testPhysicalModifierSideDoesNotInheritOppositeSideDown() {
+        let leftCommand = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
+        XCTAssertTrue(ShortcutCaptureMonitor.modifierIsDown(keyCode: 55, flags: leftCommand, mask: .maskCommand))
+        XCTAssertFalse(ShortcutCaptureMonitor.modifierIsDown(keyCode: 54, flags: leftCommand, mask: .maskCommand))
+        let both = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x60)
+        XCTAssertTrue(ShortcutCaptureMonitor.modifierIsDown(keyCode: 58, flags: both, mask: .maskAlternate))
+        XCTAssertTrue(ShortcutCaptureMonitor.modifierIsDown(keyCode: 61, flags: both, mask: .maskAlternate))
+        XCTAssertFalse(ShortcutCaptureMonitor.modifierIsDown(keyCode: 61, flags: .maskAlternate, mask: .maskAlternate, physicalKeyDown: { _ in false }))
+    }
+
+    func testPreheldOppositeModifierKeepsRecorderWaitingForNeutral() {
+        let leftStillDown = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
+        var machine = ShortcutCaptureStateMachine(initiallyHeldModifiers: .command)
+        let rightRelease = ShortcutCaptureMonitor.modifierIsDown(
+            keyCode: 54, flags: leftStillDown, mask: .maskCommand, awaitingNeutral: true
+        )
+        let first = machine.handle(modifierInput(54, isDown: rightRelease))
+        XCTAssertEqual(first.phase, .waitingForNeutral)
+        XCTAssertFalse(first.shouldSuppress)
+        let lastRelease = ShortcutCaptureMonitor.modifierIsDown(
+            keyCode: 55, flags: [], mask: .maskCommand, awaitingNeutral: true
+        )
+        XCTAssertEqual(machine.handle(modifierInput(55, isDown: lastRelease)).phase, .armed)
+    }
 }

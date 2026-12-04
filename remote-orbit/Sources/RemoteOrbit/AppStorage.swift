@@ -168,10 +168,12 @@ enum AppStorage {
         return byteSize(of: logsDirectory)
     }
 
-    static func clearAllLogs() {
-        Log.clear()
-        VoiceDiagnosticLogger.shared.clear()
-        DiagnosticAuthorityService.shared.clear()
+    /// Clear on each writer's own serialized queue; expose partial failure.
+    @discardableResult
+    static func clearAllLogs() -> [String] {
+        var failures = Log.clear()
+        failures += VoiceDiagnosticLogger.shared.clear()
+        failures += DiagnosticAuthorityService.shared.clearReportingFailures()
 
         let activeNames: Set<String> = [
             logFile.lastPathComponent,
@@ -180,28 +182,35 @@ enum AppStorage {
             VoiceDiagnosticLogger.currentLogURL.appendingPathExtension("1").lastPathComponent,
             DiagnosticStorage.defaultJournalURL.lastPathComponent,
         ]
-        let fm = FileManager.default
-        if let files = try? fm.contentsOfDirectory(
-            at: logsDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) {
-            for file in files where !activeNames.contains(file.lastPathComponent) {
-                try? fm.removeItem(at: file)
+        failures += clearFiles(in: logsDirectory, excluding: activeNames)
+        return failures
+    }
+
+    /// A concurrently removed file is already clear, not a failure.
+    static func removeFileReportingFailure(_ url: URL) -> String? {
+        do {
+            try FileManager.default.removeItem(at: url)
+            return nil
+        } catch {
+            let failure = error as NSError
+            if failure.domain == NSCocoaErrorDomain &&
+                (failure.code == NSFileNoSuchFileError || failure.code == NSFileReadNoSuchFileError) {
+                return nil
             }
+            return "\(url.lastPathComponent)：\(error.localizedDescription)"
         }
     }
 
-    static func clearFiles(in directory: URL) {
-        let fm = FileManager.default
-        ensureDirectory(directory)
-        guard let files = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return }
-        for file in files {
-            try? fm.removeItem(at: file)
+    @discardableResult
+    static func clearFiles(in directory: URL, excluding names: Set<String> = []) -> [String] {
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let files = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                   options: [.skipsHiddenFiles])
+            return files.filter { !names.contains($0.lastPathComponent) }.compactMap(removeFileReportingFailure)
+        } catch {
+            return ["\(directory.lastPathComponent)：\(error.localizedDescription)"]
         }
     }
 

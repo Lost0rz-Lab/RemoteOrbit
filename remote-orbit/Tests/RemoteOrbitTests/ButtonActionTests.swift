@@ -388,7 +388,9 @@ final class ButtonActionTests: XCTestCase {
 
     func testRecordingHUDStateUsesAnExplicitPersistentState() {
         XCTAssertEqual(RemoteActionHUDState.recording.title, "正在语音中")
-        XCTAssertEqual(RemoteActionHUDState.recording.color, .systemGreen)
+        XCTAssertEqual(RemoteActionHUDState.recording.color, RemoteActionHUDState.success.color)
+        XCTAssertNotEqual(RemoteActionHUDState.recording.color, RemoteActionHUDState.ending.color)
+        XCTAssertEqual(RemoteActionHUDState.ending.color, RemoteActionHUDState.voiceStarting.color)
     }
 
     func testHUDActionNameRemovesShortcutDescriptionButKeepsRecordedShortcut() {

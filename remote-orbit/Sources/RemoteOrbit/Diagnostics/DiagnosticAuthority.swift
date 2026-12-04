@@ -132,11 +132,13 @@ protocol DiagnosticAuthority: AnyObject {
     func query(_ filter: DiagnosticQueryFilter) throws -> DiagnosticQueryPage
     func snapshot(_ filter: DiagnosticQueryFilter) throws -> Data
     func clear()
+    func clearReportingFailures() -> [String]
 }
 
 extension DiagnosticAuthority {
     var writeFailureCount: UInt64 { 0 }
     func clear() {}
+    func clearReportingFailures() -> [String] { clear(); return [] }
 }
 
 enum DiagnosticStorage {
@@ -252,8 +254,13 @@ final class DiagnosticAuthorityService: DiagnosticAuthority, @unchecked Sendable
     }
 
     func clear() {
+        _ = clearReportingFailures()
+    }
+
+    func clearReportingFailures() -> [String] {
         writerQueue.sync {
-            try? journal.clear()
+            do { try journal.clear(); return [] }
+            catch { return ["结构化诊断日志：\(error.localizedDescription)"] }
         }
     }
 

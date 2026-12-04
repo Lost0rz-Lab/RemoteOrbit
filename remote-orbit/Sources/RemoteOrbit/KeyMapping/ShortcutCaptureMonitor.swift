@@ -59,6 +59,7 @@ struct ShortcutCaptureStateMachine {
     private var pureModifierKeyCode: UInt16?
     private var pureModifierLabel: String?
     private var cancellationRequested = false
+    private var releaseOnlyCancellation = false
 
     init(
         initiallyHeldModifiers: KeyChord.Modifiers = [],
@@ -106,7 +107,8 @@ struct ShortcutCaptureStateMachine {
         }
     }
 
-    mutating func requestCancel() -> ShortcutCaptureDecision {
+    mutating func requestCancel(releaseOnly: Bool = false) -> ShortcutCaptureDecision {
+        releaseOnlyCancellation = releaseOnlyCancellation || releaseOnly
         guard phase != .inactive else {
             return decision(didStop: true)
         }
@@ -134,10 +136,23 @@ struct ShortcutCaptureStateMachine {
         cancellationRequested = true
     }
 
+    var ownedReleaseKeyCodes: Set<UInt16> {
+        var keys = ownedModifierKeyCodes.union(ownedAdditionalKeyCodes)
+        if let primaryKeyCode, !primaryKeyReleased { keys.insert(primaryKeyCode) }
+        return keys
+    }
+
     private var hasOwnedGesture: Bool {
-        primaryKeyCode != nil ||
-            !ownedModifierKeyCodes.isEmpty ||
-            !ownedAdditionalKeyCodes.isEmpty
+        !ownedReleaseKeyCodes.isEmpty
+    }
+
+    /// Recover a cancelled drain only if the physical source confirms all
+    /// owned keys are up. Never force a held key up or commit a cancelled chord.
+    mutating func recoverCancelledDrain(isPhysicallyDown: (UInt16) -> Bool) -> Bool {
+        guard cancellationRequested, phase == .drainingRelease,
+              !ownedReleaseKeyCodes.contains(where: isPhysicallyDown) else { return false }
+        abandon()
+        return true
     }
 
     private mutating func handleWaitingForNeutral(
@@ -232,6 +247,9 @@ struct ShortcutCaptureStateMachine {
         switch input {
         case let .flagsChanged(keyCode, _, _, isDown):
             if isDown {
+                if releaseOnlyCancellation && !ownedModifierKeyCodes.contains(keyCode) {
+                    return decision()
+                }
                 ownedModifierKeyCodes.insert(keyCode)
                 capturedModifierKeyCodes.insert(keyCode)
                 return decision(shouldSuppress: true)
@@ -240,16 +258,16 @@ struct ShortcutCaptureStateMachine {
             guard ownedModifierKeyCodes.remove(keyCode) != nil else {
                 return decision()
             }
-            if primaryKeyCode == nil, ownedModifierKeyCodes.isEmpty {
-                if cancellationRequested {
-                    phase = .inactive
-                    return decision(shouldSuppress: true, didStop: true)
-                }
+            if primaryKeyCode == nil, ownedModifierKeyCodes.isEmpty, !cancellationRequested {
                 return commitModifierGesture()
             }
             return finishIfReady(shouldSuppress: true)
 
         case let .keyDown(keyCode, _, _, _):
+            if releaseOnlyCancellation {
+                let ownedPrimary = keyCode == primaryKeyCode && !primaryKeyReleased
+                return decision(shouldSuppress: ownedPrimary || ownedAdditionalKeyCodes.contains(keyCode))
+            }
             if keyCode != primaryKeyCode {
                 ownedAdditionalKeyCodes.insert(keyCode)
             }
@@ -257,6 +275,7 @@ struct ShortcutCaptureStateMachine {
 
         case let .keyUp(keyCode):
             if keyCode == primaryKeyCode {
+                if releaseOnlyCancellation && primaryKeyReleased { return decision() }
                 primaryKeyReleased = true
                 return finishIfReady(shouldSuppress: true)
             }
@@ -311,11 +330,11 @@ struct ShortcutCaptureStateMachine {
     private mutating func finishIfReady(
         shouldSuppress: Bool
     ) -> ShortcutCaptureDecision {
-        guard primaryKeyReleased,
+        guard (primaryKeyCode == nil ? cancellationRequested : primaryKeyReleased),
               ownedModifierKeyCodes.isEmpty,
               ownedAdditionalKeyCodes.isEmpty
         else {
-            if primaryKeyReleased { phase = .drainingRelease }
+            if cancellationRequested || primaryKeyReleased { phase = .drainingRelease }
             return decision(shouldSuppress: shouldSuppress)
         }
 
@@ -402,6 +421,7 @@ private func shortcutCaptureMonitorCallback(
 enum ShortcutCaptureMonitorError: LocalizedError {
     case eventTapUnavailable
     case eventTapDisabled
+    case captureAlreadyRunning
 
     var errorDescription: String? {
         switch self {
@@ -409,6 +429,8 @@ enum ShortcutCaptureMonitorError: LocalizedError {
             return "无法安装系统级快捷键捕获，请检查输入监控权限。"
         case .eventTapDisabled:
             return "系统级快捷键捕获已被 macOS 停用，本次录制已取消。"
+        case .captureAlreadyRunning:
+            return "另一个快捷键正在录制，请先完成或取消。"
         }
     }
 }
@@ -420,27 +442,39 @@ final class ShortcutCaptureMonitor {
     var onRecord: (KeyChord, ShortcutTriggerMode) -> Void = { _, _ in }
     var onVoiceRecord: (VoiceShortcutBinding) -> Void = { _ in }
     var onVoiceCancel: () -> Void = {}
+    var onKeyboardCancel: () -> Void = {}
     var onError: (String) -> Void = { _ in }
     var onStopped: () -> Void = {}
 
+    private static let ownerLock = NSLock()
+    private static weak var activeMonitor: ShortcutCaptureMonitor?
+
     private let triggerModeProvider: TriggerModeProvider
     private let voiceCaptureEnabled: Bool
+    private let cancelOnEscape: Bool
+    private let inlineSessionID: UUID?
     private var keyboardCancellationPending = false
     private let initialFlags: CGEventFlags
     private var stateMachine: ShortcutCaptureStateMachine
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var drainRetain: ShortcutCaptureMonitor?
+    private var drainRecovery: DispatchWorkItem?
+    private var captureGeneration: UInt64 = 0
     private(set) var isRunning = false
 
     init(
         initiallyHeldFlags: CGEventFlags = [],
         triggerModeProvider: @escaping TriggerModeProvider,
-        voiceCaptureEnabled: Bool = false
+        voiceCaptureEnabled: Bool = false,
+        cancelOnEscape: Bool = false,
+        inlineSessionID: UUID? = nil
     ) {
         initialFlags = initiallyHeldFlags
         self.triggerModeProvider = triggerModeProvider
         self.voiceCaptureEnabled = voiceCaptureEnabled
+        self.cancelOnEscape = cancelOnEscape
+        self.inlineSessionID = inlineSessionID
         stateMachine = ShortcutCaptureStateMachine(
             initiallyHeldModifiers: Self.modifiers(from: initiallyHeldFlags),
             initiallyHoldingFn: initiallyHeldFlags.contains(.maskSecondaryFn),
@@ -451,7 +485,17 @@ final class ShortcutCaptureMonitor {
     @discardableResult
     func start() -> Bool {
         guard !isRunning else { return true }
+        Self.ownerLock.lock()
+        let available = Self.activeMonitor == nil || Self.activeMonitor === self
+        if available { Self.activeMonitor = self }
+        Self.ownerLock.unlock()
+        guard available else {
+            report(.captureAlreadyRunning)
+            return false
+        }
 
+        captureGeneration &+= 1
+        keyboardCancellationPending = false
         stateMachine.reset(
             initiallyHeldModifiers: Self.modifiers(from: initialFlags),
             initiallyHoldingFn: initialFlags.contains(.maskSecondaryFn)
@@ -498,13 +542,28 @@ final class ShortcutCaptureMonitor {
     /// drain and the caller may dismiss immediately.
     @discardableResult
     func requestCancel() -> Bool {
-        let decision = stateMachine.requestCancel()
+        let decision = stateMachine.requestCancel(releaseOnly: inlineSessionID != nil)
         if decision.didStop {
             stopInternal(notify: true)
             return true
         }
-        drainRetain = self
+        retainForDrain()
         return false
+    }
+
+    /// Interrupt only the overlay recorder belonging to this exact request.
+    /// Do not stop an unrelated Settings or voice recorder.
+    static func interruptInlineCapture(sessionID: UUID) {
+        ownerLock.lock()
+        let monitor = activeMonitor
+        ownerLock.unlock()
+        guard let monitor, monitor.inlineSessionID == sessionID else { return }
+        let decision = monitor.stateMachine.requestCancel(releaseOnly: true)
+        if decision.didStop {
+            monitor.stopInternal(notify: true)
+        } else {
+            monitor.retainForDrain()
+        }
     }
 
     /// Called by the sheet after it disappears without an owned gesture.
@@ -513,7 +572,7 @@ final class ShortcutCaptureMonitor {
     @discardableResult
     func stop() -> Bool {
         if isRunning, !requestCancelIfNeeded() {
-            drainRetain = self
+            retainForDrain()
             return false
         }
         stopInternal(notify: false)
@@ -526,13 +585,23 @@ final class ShortcutCaptureMonitor {
             return Unmanaged.passUnretained(event)
         }
 
-        guard let input = Self.input(type: type, event: event) else {
+        let wasWaitingForNeutral = stateMachine.phase == .waitingForNeutral
+        guard let input = Self.input(type: type, event: event, awaitingNeutral: wasWaitingForNeutral) else {
             return Unmanaged.passUnretained(event)
         }
         var decision = stateMachine.handle(input)
-        if voiceCaptureEnabled, Self.isVoiceCancelInput(input) {
-            let cancellation = stateMachine.requestCancel()
+        let isEscapeCancel: Bool
+        if case let .keyDown(code, _, modifiers, isRepeat) = input {
+            isEscapeCancel = cancelOnEscape && !wasWaitingForNeutral && decision.shouldSuppress
+                && code == 53 && modifiers.isEmpty && !isRepeat
+        } else {
+            isEscapeCancel = false
+        }
+        if (voiceCaptureEnabled && Self.isVoiceCancelInput(input)
+            && (inlineSessionID == nil || decision.shouldSuppress)) || isEscapeCancel {
+            let cancellation = stateMachine.requestCancel(releaseOnly: inlineSessionID != nil)
             keyboardCancellationPending = true
+            if !cancellation.didStop { retainForDrain() }
             decision = ShortcutCaptureDecision(
                 shouldSuppress: true,
                 preview: nil,
@@ -551,8 +620,9 @@ final class ShortcutCaptureMonitor {
             return decision.shouldSuppress ? nil : Unmanaged.passUnretained(event)
         }
 
+        let generation = captureGeneration
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isRunning, self.captureGeneration == generation else { return }
             if decision.didStop {
                 self.stopInternal(notify: false)
             }
@@ -574,7 +644,8 @@ final class ShortcutCaptureMonitor {
             if decision.didStop {
                 if self.keyboardCancellationPending {
                     self.keyboardCancellationPending = false
-                    self.onVoiceCancel()
+                    if self.voiceCaptureEnabled { self.onVoiceCancel() }
+                    else { self.onKeyboardCancel() }
                 }
                 self.onStopped()
             }
@@ -591,7 +662,37 @@ final class ShortcutCaptureMonitor {
         return requestCancel()
     }
 
+    private func retainForDrain() {
+        drainRetain = self
+        // Limit lost-release recovery to the new inline recorder. Existing
+        // Settings and voice capture keep their original recovery policy.
+        guard inlineSessionID != nil, drainRecovery == nil else { return }
+        let generation = captureGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isRunning, self.captureGeneration == generation else { return }
+            self.drainRecovery = nil
+            if self.stateMachine.recoverCancelledDrain(isPhysicallyDown: {
+                CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0))
+            }) {
+                let keyboardCancelled = self.keyboardCancellationPending
+                self.keyboardCancellationPending = false
+                self.stopInternal(notify: false)
+                if keyboardCancelled {
+                    if self.voiceCaptureEnabled { self.onVoiceCancel() }
+                    else { self.onKeyboardCancel() }
+                }
+                self.onStopped()
+            } else {
+                self.retainForDrain()
+            }
+        }
+        drainRecovery = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
     private func stopInternal(notify: Bool) {
+        drainRecovery?.cancel()
+        drainRecovery = nil
         let wasActive = isRunning || eventTap != nil || runLoopSource != nil
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
@@ -602,6 +703,10 @@ final class ShortcutCaptureMonitor {
         runLoopSource = nil
         eventTap = nil
         isRunning = false
+        captureGeneration &+= 1
+        Self.ownerLock.lock()
+        if Self.activeMonitor === self { Self.activeMonitor = nil }
+        Self.ownerLock.unlock()
         drainRetain = nil
         if notify, wasActive { onStopped() }
     }
@@ -619,7 +724,8 @@ final class ShortcutCaptureMonitor {
 
     private static func input(
         type: CGEventType,
-        event: CGEvent
+        event: CGEvent,
+        awaitingNeutral: Bool
     ) -> ShortcutCaptureInput? {
         if event.getIntegerValueField(.eventSourceUserData) == KeyInjector.syntheticMarker {
             return .synthetic
@@ -646,11 +752,39 @@ final class ShortcutCaptureMonitor {
                 keyCode: keyCode,
                 modifier: info.modifier,
                 label: info.label,
-                isDown: event.flags.contains(info.mask)
+                isDown: modifierIsDown(keyCode: keyCode, flags: event.flags, mask: info.mask,
+                                       awaitingNeutral: awaitingNeutral)
             )
         default:
             return nil
         }
+    }
+
+    /// Device-independent flags aggregate both physical sides. Inspect
+    /// device-dependent side bits when present; otherwise use physical state.
+    static func modifierIsDown(
+        keyCode: UInt16, flags: CGEventFlags, mask: CGEventFlags,
+        awaitingNeutral: Bool = false,
+        physicalKeyDown: (UInt16) -> Bool = { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
+    ) -> Bool {
+        guard flags.contains(mask) else { return false }
+        if awaitingNeutral { return true }
+        let sides: (this: UInt64, both: UInt64)
+        switch keyCode {
+        case 54: sides = (0x10, 0x18)
+        case 55: sides = (0x08, 0x18)
+        case 56: sides = (0x02, 0x06)
+        case 60: sides = (0x04, 0x06)
+        case 58: sides = (0x20, 0x60)
+        case 61: sides = (0x40, 0x60)
+        case 59: sides = (0x01, 0x2001)
+        case 62: sides = (0x2000, 0x2001)
+        default: return true
+        }
+        if flags.rawValue & sides.both != 0 {
+            return flags.rawValue & sides.this != 0
+        }
+        return physicalKeyDown(keyCode)
     }
 
     private static func modifiers(from flags: CGEventFlags) -> KeyChord.Modifiers {

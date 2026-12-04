@@ -141,13 +141,15 @@ final class JSONLinesDiagnosticJournal: DiagnosticJournal, @unchecked Sendable {
         fileHandle = nil
         currentFileBytes = 0
 
-        let fileManager = FileManager.default
+        var urls = [fileURL]
         if retentionPolicy.maxSegmentCount > 1 {
-            for index in 1..<retentionPolicy.maxSegmentCount {
-                try? fileManager.removeItem(at: segmentURL(index: index))
-            }
+            urls += (1..<retentionPolicy.maxSegmentCount).map { segmentURL(index: $0) }
         }
-        try? fileManager.removeItem(at: fileURL)
+        let failures = urls.compactMap(AppStorage.removeFileReportingFailure)
+        if !failures.isEmpty {
+            throw NSError(domain: "RemoteOrbit.DiagnosticClear", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: failures.joined(separator: "；")])
+        }
     }
 
     func segmentURLs() -> [URL] {

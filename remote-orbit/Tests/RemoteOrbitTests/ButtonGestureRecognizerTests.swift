@@ -215,7 +215,7 @@ final class ButtonGestureRecognizerTests: XCTestCase {
     }
 
     func testReselectingLongPressBindingRestoresTriggerOnceFromNoneBehavior() {
-        let cleared = SettingsView.updatedGestureProfile(
+        let cleared = MappingEditPolicy.updatedGestureProfile(
             ButtonGestureProfile(
                 isEnabled: true,
                 longPress: .preset(.paste),
@@ -227,7 +227,7 @@ final class ButtonGestureRecognizerTests: XCTestCase {
         XCTAssertEqual(cleared.longPressBehavior, .none)
         XCTAssertTrue(cleared.longPressEnabled)
 
-        let reselected = SettingsView.updatedGestureProfile(
+        let reselected = MappingEditPolicy.updatedGestureProfile(
             cleared,
             setting: .preset(.copy),
             for: .longPress

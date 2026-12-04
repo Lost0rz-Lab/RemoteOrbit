@@ -530,7 +530,8 @@ final class VoiceReceiverReadinessTests: XCTestCase {
         )
 
         XCTAssertEqual(state, .recording)
-        XCTAssertEqual(RemoteActionHUDState.recording.color, .systemGreen)
+        XCTAssertEqual(RemoteActionHUDState.recording.color, RemoteActionHUDState.success.color)
+        XCTAssertNotEqual(RemoteActionHUDState.recording.color, RemoteActionHUDState.voiceAudioReady.color)
     }
 
     func testReceiverLossImmediatelyFallsBackToAudioReady() {
@@ -602,5 +603,12 @@ final class VoiceReceiverReadinessTests: XCTestCase {
         )
         XCTAssertEqual(source.pidReadCount, 2)
         XCTAssertEqual(source.bundleIDReadCount, 2)
+    }
+
+    func testDrainingProjectsAmberEndingUntilIdle() {
+        XCTAssertEqual(VoiceHUDProjection.state(for: .draining, remoteAudioAvailable: true, receiverReadiness: .inactive), .ending)
+        XCTAssertEqual(RemoteActionHUDState.ending.title, "收尾中")
+        XCTAssertEqual(RemoteActionHUDState.ending.color, RemoteActionHUDState.voiceStarting.color)
+        XCTAssertNil(VoiceHUDProjection.state(for: .idle, remoteAudioAvailable: false, receiverReadiness: .inactive))
     }
 }
