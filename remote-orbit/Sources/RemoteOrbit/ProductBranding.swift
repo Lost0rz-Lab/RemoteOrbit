@@ -7,8 +7,8 @@ enum ProductIdentity {
     static let canonicalName = "RemoteOrbit"
     static let shortName = "RemoteOrbit"
     static let tagline = "Your remote. Your actions. Your Mac."
-    static let defaultVersion = "0.2.16"
-    static let defaultBuild = "45"
+    static let defaultVersion = "0.2.17"
+    static let defaultBuild = "46"
     static let canonicalBundleIdentifier = "com.lost0rz.RemoteOrbit"
 
     static var isRecognizedAppBundle: Bool {

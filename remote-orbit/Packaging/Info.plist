@@ -21,9 +21,9 @@
     <key>CFBundleIconName</key>
     <string>RemoteOrbit</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.16</string>
+	<string>0.2.17</string>
     <key>CFBundleVersion</key>
-	<string>45</string>
+	<string>46</string>
     <key>RemoteOrbitDiagnosticSourceHead</key>
     <string>UNSTAMPED</string>
     <key>LSMinimumSystemVersion</key>
