@@ -99,7 +99,7 @@ jobs:
             if ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha 2>/dev/null)"; then
               test "$ref" = "$GITHUB_SHA"
             fi
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "RemoteOrbit $RELEASE_TAG" --notes-file RELEASE_NOTES_v0.2.17.md --draft
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "RemoteOrbit $RELEASE_TAG" --notes-file docs/releases/v0.2.17.md --draft
           fi
           gh release upload "$RELEASE_TAG" "dist/$DMG_NAME" "dist/$DMG_NAME.sha256" --repo "$GITHUB_REPOSITORY" --clobber
           # Verify both draft assets by downloading and checking the published bytes before making it public.
