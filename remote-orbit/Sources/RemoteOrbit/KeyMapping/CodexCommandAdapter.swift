@@ -11,6 +11,39 @@ import CoreGraphics
 enum CodexCommandAdapter {
     static let bundleIdentifier = "com.openai.codex"
 
+    private static let axMessagingTimeout: Float = 0.05
+    private static let menuSearchTimeBudget: TimeInterval = 0.12
+    private static let menuSearchNodeLimit = 200
+    private static let windowBoundsCacheTTL: TimeInterval = 0.25
+
+    private struct WindowBoundsCacheKey: Hashable {
+        let bundleIdentifier: String
+        let pid: pid_t
+    }
+
+    private struct CachedWindowBounds {
+        let bounds: CGRect
+        let expiresAt: TimeInterval
+    }
+
+    private struct MenuSearchBudget {
+        let deadline: TimeInterval
+        var remainingNodes: Int
+
+        var isExhausted: Bool {
+            remainingNodes <= 0 || ProcessInfo.processInfo.systemUptime > deadline
+        }
+
+        mutating func consumeNode() -> Bool {
+            guard !isExhausted else { return false }
+            remainingNodes -= 1
+            return true
+        }
+    }
+
+    private static let windowBoundsCacheLock = NSLock()
+    private static var windowBoundsCache: [WindowBoundsCacheKey: CachedWindowBounds] = [:]
+
     /// Codex is a native app rather than FloatTabs' WebKit surface, so it
     /// cannot participate in the FloatTabs DOM-focus handshake. The voice
     /// path must preserve Codex's current insertion target: Codex may have a
@@ -47,6 +80,7 @@ enum CodexCommandAdapter {
             let axApplication = AXUIElementCreateApplication(
                 application.processIdentifier
             )
+            AXUIElementSetMessagingTimeout(axApplication, axMessagingTimeout)
             if let focused = attributeElement(
                 axApplication,
                 kAXFocusedUIElementAttribute as CFString
@@ -234,6 +268,18 @@ enum CodexCommandAdapter {
 
     static func mainWindowBounds(for bundleIdentifier: String) -> CGRect? {
         guard let application = runningApplication(for: bundleIdentifier) else { return nil }
+        let key = WindowBoundsCacheKey(
+            bundleIdentifier: bundleIdentifier,
+            pid: application.processIdentifier
+        )
+        let now = ProcessInfo.processInfo.systemUptime
+        windowBoundsCacheLock.lock()
+        if let cached = windowBoundsCache[key], cached.expiresAt > now {
+            windowBoundsCacheLock.unlock()
+            return cached.bounds
+        }
+        windowBoundsCacheLock.unlock()
+
         let windowInfo = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -255,7 +301,22 @@ enum CodexCommandAdapter {
             return rect
         } ?? []
 
-        return candidates.max(by: { $0.width * $0.height < $1.width * $1.height })
+        let resolved = candidates.max(by: { $0.width * $0.height < $1.width * $1.height })
+        let writeNow = ProcessInfo.processInfo.systemUptime
+        windowBoundsCacheLock.lock()
+        if windowBoundsCache.count > 16 {
+            windowBoundsCache = windowBoundsCache.filter { $0.value.expiresAt > writeNow }
+        }
+        if let resolved {
+            windowBoundsCache[key] = CachedWindowBounds(
+                bounds: resolved,
+                expiresAt: writeNow + windowBoundsCacheTTL
+            )
+        } else {
+            windowBoundsCache.removeValue(forKey: key)
+        }
+        windowBoundsCacheLock.unlock()
+        return resolved
     }
 
     @discardableResult
@@ -265,19 +326,29 @@ enum CodexCommandAdapter {
               let application = NSWorkspace.shared.runningApplications.first(where: {
                   $0.bundleIdentifier == bundleIdentifier
               }),
-              AXIsProcessTrusted(),
-              let menuBar = attributeElement(
-                  AXUIElementCreateApplication(application.processIdentifier),
-                  kAXMenuBarAttribute as CFString
-              ),
-              let item = findMenuItem(
-                  in: menuBar,
-                  titles: ["Search chats", "Search Chats", "搜索对话"],
-                  depth: 8
-              ),
-              AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+              AXIsProcessTrusted()
         else { return false }
-        return true
+
+        let appElement = AXUIElementCreateApplication(application.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, axMessagingTimeout)
+        guard let menuBar = attributeElement(
+            appElement,
+            kAXMenuBarAttribute as CFString
+        ) else { return false }
+
+        var budget = MenuSearchBudget(
+            deadline: ProcessInfo.processInfo.systemUptime + menuSearchTimeBudget,
+            remainingNodes: menuSearchNodeLimit
+        )
+        guard let item = findMenuItem(
+            in: menuBar,
+            titles: ["Search chats", "Search Chats", "搜索对话"],
+            depth: 8,
+            budget: &budget
+        ) else { return false }
+
+        AXUIElementSetMessagingTimeout(item, axMessagingTimeout)
+        return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
     }
 
     private static func attributeElement(
@@ -312,6 +383,7 @@ enum CodexCommandAdapter {
         _ element: AXUIElement,
         _ attribute: CFString
     ) -> CFTypeRef? {
+        AXUIElementSetMessagingTimeout(element, axMessagingTimeout)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
             return nil
@@ -322,16 +394,26 @@ enum CodexCommandAdapter {
     private static func findMenuItem(
         in element: AXUIElement,
         titles: [String],
-        depth: Int
+        depth: Int,
+        budget: inout MenuSearchBudget
     ) -> AXUIElement? {
+        guard budget.consumeNode() else { return nil }
         if let currentTitle = title(of: element),
            titles.contains(where: { normalized($0) == normalized(currentTitle) }) {
             return element
         }
         guard depth > 0 else { return nil }
         for child in children(of: element) {
-            if let match = findMenuItem(in: child, titles: titles, depth: depth - 1) {
+            if let match = findMenuItem(
+                in: child,
+                titles: titles,
+                depth: depth - 1,
+                budget: &budget
+            ) {
                 return match
+            }
+            if budget.isExhausted {
+                return nil
             }
         }
         return nil

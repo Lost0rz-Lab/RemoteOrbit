@@ -19,6 +19,7 @@ enum ObsidianCommandAdapter {
         label: "com.lost0rz.RemoteOrbit.obsidian-command",
         qos: .userInitiated
     )
+    private static let cliTimeout: TimeInterval = 2.0
     private static let scrollStateLock = NSLock()
     private static var rememberedEditorFrame: CGRect?
 
@@ -127,7 +128,7 @@ enum ObsidianCommandAdapter {
             if(!c)return "__RO_FOCUS__|none";
             w.setActiveLeaf(c.l,{focus:true});
             const r=c.r;
-            return "__RO_FOCUS__|ok|"+(c.l.view?.file?.path||"")+"|"+r.left+"|"+r.top+"|"+r.width+"|"+r.height;
+            return "__RO_FOCUS__|ok|"+r.left+"|"+r.top+"|"+r.width+"|"+r.height;
         })()
         """
     }
@@ -148,11 +149,56 @@ enum ObsidianCommandAdapter {
         process.standardOutput = pipe
         process.standardError = pipe
 
+        let outputLock = NSLock()
+        var outputData = Data()
+        let eofSemaphore = DispatchSemaphore(value: 0)
+        var eofSignaled = false
+        let readHandle = pipe.fileHandleForReading
+        readHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                outputLock.lock()
+                let shouldSignal = !eofSignaled
+                eofSignaled = true
+                outputLock.unlock()
+                if shouldSignal {
+                    eofSemaphore.signal()
+                }
+                return
+            }
+            outputLock.lock()
+            if outputData.count < 1_048_576 {
+                outputData.append(chunk)
+            }
+            outputLock.unlock()
+        }
+
+        let exitSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitSemaphore.signal()
+        }
+
         do {
             try process.run()
+            if exitSemaphore.wait(timeout: .now() + cliTimeout) == .timedOut {
+                if process.isRunning {
+                    process.terminate()
+                }
+                _ = exitSemaphore.wait(timeout: .now() + 0.2)
+                readHandle.readabilityHandler = nil
+                try? readHandle.close()
+                print("[OBSIDIAN] CLI focus timed out (\(command.label))")
+                return
+            }
             process.waitUntilExit()
+            _ = eofSemaphore.wait(timeout: .now() + 0.5)
+            readHandle.readabilityHandler = nil
+            outputLock.lock()
+            let capturedData = outputData
+            outputLock.unlock()
             let output = String(
-                data: pipe.fileHandleForReading.readDataToEndOfFile(),
+                data: capturedData,
                 encoding: .utf8
             )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard process.terminationStatus == 0 else {
@@ -163,6 +209,8 @@ enum ObsidianCommandAdapter {
             rememberEditorFrame(from: output)
             print("[OBSIDIAN] CLI focus \(command.label): \(output)")
         } catch {
+            readHandle.readabilityHandler = nil
+            process.terminationHandler = nil
             print("[OBSIDIAN] CLI focus launch failed (\(command.label)): \(error)")
         }
     }
@@ -281,6 +329,9 @@ enum ObsidianCommandAdapter {
         }
         guard postKey(keyCode: 35, flags: .maskCommand) else { return }
         usleep(140_000)
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier else {
+            return
+        }
         guard postText(command) else { return }
         _ = postKey(keyCode: 36, flags: [])
     }

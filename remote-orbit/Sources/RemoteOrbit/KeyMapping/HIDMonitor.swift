@@ -324,6 +324,7 @@ final class HIDMonitor {
         activeDeviceIsSeized = false
         DiagnosticRuntimeHealthRegistry.shared.setBool("hid_device_active", false)
         DiagnosticRuntimeHealthRegistry.shared.setBool("physical_voice_key_down", false)
+        eventSuppressor.clearAllHeld()
         eventSuppressor.setRemotePowerSuppressionEnabled(false)
         pendingReconnectUsages.formUnion(activeUsages)
         activeUsages.removeAll()

@@ -144,9 +144,9 @@ enum Log {
         writer.setEnabled(enabled)
     }
 
-    static func write(_ message: String) {
-        guard AppStorage.loggingEnabled else { return }
-        writer.write(message)
+    static func write(_ message: @autoclosure () -> String) {
+        guard DiagnosticsRuntimeGate.shared.isEnabled else { return }
+        writer.write(message())
     }
 
     static func flush() {
@@ -155,7 +155,7 @@ enum Log {
 
     @discardableResult
     static func clear() -> [String] {
-        writer.clear { AppStorage.loggingEnabled }
+        writer.clear { DiagnosticsRuntimeGate.shared.isEnabled }
     }
 
     static var byteSize: UInt64 {
@@ -163,6 +163,6 @@ enum Log {
     }
 }
 
-func print(_ message: String) {
-    Log.write(message)
+func print(_ message: @autoclosure () -> String) {
+    Log.write(message())
 }

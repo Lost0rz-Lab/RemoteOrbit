@@ -137,6 +137,35 @@ final class DiagnosticCLITests: XCTestCase {
         XCTAssertTrue(stderr.joined(separator: "\n").contains("output"))
     }
 
+    func testExportErrorMessagesInterpolateOptionName() {
+        let authority = RecordingDiagnosticAuthority()
+        var missingValueStderr: [String] = []
+        let missingCode = DiagnosticCLI.run(
+            arguments: ["export", "--host-role"],
+            authority: authority,
+            journalURL: URL(fileURLWithPath: "/tmp/unused"),
+            output: { _ in },
+            errorOutput: { missingValueStderr.append($0) }
+        )
+        XCTAssertEqual(missingCode, 64)
+        let missingMessage = missingValueStderr.joined(separator: "\n")
+        XCTAssertTrue(missingMessage.contains("missing value for --host-role"))
+        XCTAssertFalse(missingMessage.contains("(option)"))
+
+        var unknownOptionStderr: [String] = []
+        let unknownCode = DiagnosticCLI.run(
+            arguments: ["export", "--bogus", "value"],
+            authority: authority,
+            journalURL: URL(fileURLWithPath: "/tmp/unused"),
+            output: { _ in },
+            errorOutput: { unknownOptionStderr.append($0) }
+        )
+        XCTAssertEqual(unknownCode, 64)
+        let unknownMessage = unknownOptionStderr.joined(separator: "\n")
+        XCTAssertTrue(unknownMessage.contains("unknown export option: --bogus"))
+        XCTAssertFalse(unknownMessage.contains("(option)"))
+    }
+
     func testUnknownControlCommandFailsClosedWithoutAuthorityAccess() {
         let authority = RecordingDiagnosticAuthority()
         var stderr: [String] = []

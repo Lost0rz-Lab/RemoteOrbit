@@ -236,4 +236,28 @@ final class ButtonGestureRecognizerTests: XCTestCase {
         XCTAssertEqual(reselected.longPress, .preset(.copy))
         XCTAssertTrue(reselected.usesAdvancedGestures)
     }
+
+    func testLostUpEdgeAfterBounceSuppressionDoesNotSwallowNextRealRelease() {
+        let recognizer = ButtonGestureRecognizer()
+        var received: [ButtonGestureEventKind] = []
+        recognizer.onEvent = { received.append($0.kind) }
+
+        let profile = ButtonGestureProfile(
+            isEnabled: true,
+            longPress: .preset(.deleteBackward),
+            longPressBehavior: .repeatWhileHeld
+        )
+        let ctx = context(profile: profile)
+
+        recognizer.handleDown(button: .ok, context: ctx, at: 10.0)
+        recognizer.handleUp(button: .ok, at: 10.05)
+
+        // Bounce-suppressed down whose up-edge is lost before the next real press.
+        recognizer.handleDown(button: .ok, context: ctx, at: 10.065)
+
+        recognizer.handleDown(button: .ok, context: ctx, at: 10.50)
+        recognizer.handleUp(button: .ok, at: 10.55)
+
+        XCTAssertEqual(received, [.singleTap, .singleTap])
+    }
 }

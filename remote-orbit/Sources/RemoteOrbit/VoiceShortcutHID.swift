@@ -889,6 +889,7 @@ final class VoiceShortcutHIDUnixSocketProvider: VoiceShortcutHIDReportProvider {
 
     private let socketPath: String
     private let reconnectInterval: TimeInterval
+    private let maxReconnectInterval: TimeInterval
     private let ioQueue = DispatchQueue(label: "com.lost0rz.RemoteOrbit.voice-shortcut-hid-socket")
     private let snapshotLock = NSLock()
     private var stateSnapshot: VoiceShortcutHIDProviderState = .unavailable
@@ -899,19 +900,51 @@ final class VoiceShortcutHIDUnixSocketProvider: VoiceShortcutHIDReportProvider {
     private var clientFD: Int32 = -1
     private var readSource: DispatchSourceRead?
     private var reconnectWorkItem: DispatchWorkItem?
+    private var currentReconnectDelay: TimeInterval
     private var decoder = RemoteOrbitHIDFrameStreamDecoder()
     private var pendingCalls: [UUID: PendingCall] = [:]
 
     init(
         socketPath: String = RemoteOrbitHIDIPCContract.defaultSocketPath,
-        reconnectInterval: TimeInterval = 1.0
+        reconnectInterval: TimeInterval = 1.0,
+        maxReconnectInterval: TimeInterval? = nil
     ) {
+        let baseInterval = max(0.05, reconnectInterval)
+        let resolvedMax = maxReconnectInterval ?? min(30.0, baseInterval * 30.0)
         self.socketPath = socketPath
-        self.reconnectInterval = max(0.05, reconnectInterval)
+        self.reconnectInterval = baseInterval
+        self.maxReconnectInterval = max(baseInterval, resolvedMax)
+        self.currentReconnectDelay = baseInterval
     }
 
     deinit {
-        stop()
+        isStarted = false
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        pendingCalls.removeAll()
+        if let source = readSource {
+            readSource = nil
+            clientFD = -1
+            source.cancel()
+        } else if clientFD >= 0 {
+            Darwin.close(clientFD)
+            clientFD = -1
+        }
+    }
+
+    static func nextReconnectDelay(
+        after failureDelay: TimeInterval,
+        baseInterval: TimeInterval,
+        maxInterval: TimeInterval
+    ) -> TimeInterval {
+        let base = max(0.05, baseInterval)
+        let cap = max(base, maxInterval)
+        let current = max(base, failureDelay)
+        return min(cap, current * 2.0)
+    }
+
+    var currentReconnectDelayForTesting: TimeInterval {
+        ioQueue.sync { currentReconnectDelay }
     }
 
     var state: VoiceShortcutHIDProviderState {
@@ -945,6 +978,7 @@ final class VoiceShortcutHIDUnixSocketProvider: VoiceShortcutHIDReportProvider {
             isStarted = false
             reconnectWorkItem?.cancel()
             reconnectWorkItem = nil
+            currentReconnectDelay = reconnectInterval
             disconnectLocked(scheduleReconnect: false)
         }
     }
@@ -952,6 +986,7 @@ final class VoiceShortcutHIDUnixSocketProvider: VoiceShortcutHIDReportProvider {
     func refreshStatusNow() {
         ioQueue.async { [weak self] in
             guard let self else { return }
+            self.currentReconnectDelay = self.reconnectInterval
             if self.clientFD >= 0 {
                 let wire = RemoteOrbitHIDWireRequest(kind: .status)
                 if let frame = RemoteOrbitHIDWireFraming.encode(wire),
@@ -959,6 +994,8 @@ final class VoiceShortcutHIDUnixSocketProvider: VoiceShortcutHIDReportProvider {
                     self.disconnectLocked(scheduleReconnect: self.isStarted)
                 }
             } else if self.isStarted {
+                self.reconnectWorkItem?.cancel()
+                self.reconnectWorkItem = nil
                 self.connectLocked()
             }
         }
@@ -1084,6 +1121,7 @@ final class VoiceShortcutHIDUnixSocketProvider: VoiceShortcutHIDReportProvider {
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         clientFD = fd
+        currentReconnectDelay = reconnectInterval
         decoder = RemoteOrbitHIDFrameStreamDecoder()
 
         snapshotLock.lock()
@@ -1209,12 +1247,18 @@ final class VoiceShortcutHIDUnixSocketProvider: VoiceShortcutHIDReportProvider {
 
     private func scheduleReconnectLocked() {
         guard isStarted, reconnectWorkItem == nil else { return }
+        let delay = currentReconnectDelay
+        currentReconnectDelay = Self.nextReconnectDelay(
+            after: delay,
+            baseInterval: reconnectInterval,
+            maxInterval: maxReconnectInterval
+        )
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.reconnectWorkItem = nil
             self.connectLocked()
         }
         reconnectWorkItem = work
-        ioQueue.asyncAfter(deadline: .now() + reconnectInterval, execute: work)
+        ioQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }

@@ -75,6 +75,10 @@ final class ButtonGestureRecognizer {
             repeatTimer?.cancel()
             repeatTimer = nil
         }
+
+        deinit {
+            cancelTimers()
+        }
     }
 
     private final class PendingTap {
@@ -104,6 +108,10 @@ final class ButtonGestureRecognizer {
     private var lastReleaseAt: [RemoteButton: TimeInterval] = [:]
     private var suppressedBounceButtons = Set<RemoteButton>()
 
+    deinit {
+        cancelAll()
+    }
+
     /// Consume an accepted HID down edge for a profile-enabled button.
     func handleDown(
         button: RemoteButton,
@@ -118,6 +126,10 @@ final class ButtonGestureRecognizer {
             suppressedBounceButtons.insert(button)
             return
         }
+
+        // Clear any leftover bounce-suppression marker from a missed up-edge
+        // so the subsequent real release is never swallowed.
+        suppressedBounceButtons.remove(button)
 
         // Recover cleanly from a missed release. A new physical down edge
         // never inherits a previous hold timer or creates a second repeat
