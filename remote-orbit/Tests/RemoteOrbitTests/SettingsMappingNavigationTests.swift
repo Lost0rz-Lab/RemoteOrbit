@@ -162,9 +162,12 @@ final class SettingsMappingNavigationTests: XCTestCase {
         let main = try String(contentsOf: root.appendingPathComponent("Sources/RemoteOrbit/main.swift"), encoding: .utf8)
         XCTAssertTrue(main.contains("keymapOverlayController.showSettings()"))
         XCTAssertTrue(main.contains("keymapOverlayController.showVoiceSettings()"))
+        XCTAssertTrue(main.contains("onActionHUDChanged"))
         XCTAssertFalse(main.contains("SettingsWindow.open("))
         let view = try String(contentsOf: root.appendingPathComponent("Sources/RemoteOrbit/KeyMapping/SettingsUnifiedView.swift"), encoding: .utf8)
-        for feature in ["LaunchAtLogin.setEnabled", "Log.setEnabled", "AppStorage.recordingEnabled",
+        for feature in ["LaunchAtLogin.setEnabled", "AppStorage.actionHUDEnabled", "session.onActionHUDChanged",
+                        "session.presentFilePanel",
+                        "Log.setEnabled", "AppStorage.recordingEnabled",
                         "SystemAudioDeviceManager.selectInput", "SystemAudioDeviceManager.selectOutput",
                         "DiagnosticExporter().export", "InstallationRepair.reinstallBundledAudioDriver",
                         "InstallationRepair.reinstallBundledVirtualHIDStack", "updateBundledHIDHelperDaemon",

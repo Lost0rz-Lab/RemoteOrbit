@@ -362,6 +362,7 @@ final class KeymapOverlaySession: ObservableObject {
     @Published var settingsModalActive = false
     @Published var settingsOperationActive = false
     var onRecordingChanged: (Bool) -> Void = { _ in }
+    var onActionHUDChanged: (Bool) -> Void = { _ in }
     var onAudioChanged: () -> Void = {}
     var runtimeStatuses: () -> [KeymapRuntimeStatus] = { [] }
     var saveVoiceDraftForNavigation: (() -> Void)?
@@ -375,6 +376,9 @@ final class KeymapOverlaySession: ObservableObject {
     private let store: MappingStore
     private var lastEnabledSingleBinding: ButtonBinding?
     var onClose: () -> Void = {}
+    var presentFilePanel: (NSSavePanel, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { panel, completion in
+        completion(panel.runModal())
+    }
     var acquireInputFocus: () -> Bool = { true }
     var releaseInputFocus: () -> Void = {}
     var hasInputFocus: () -> Bool = { true }
@@ -449,6 +453,7 @@ final class KeymapOverlaySession: ObservableObject {
               let template = store.template(withID: id),
               store.activeTemplate(for: template.appBundleIdentifier)?.id == id else { return }
         refreshMappingScope()
+        releaseInputFocus()
         scope = .app(bundleID: template.appBundleIdentifier, templateID: id)
         perform(.overview)
     }
@@ -502,7 +507,8 @@ final class KeymapOverlaySession: ObservableObject {
         feedback = .info
         lastRecordingSlot = nil
         switch transition {
-        case .close: onClose()
+        case .close:
+            onClose()
         case .settings:
             selection = nil
             draft = nil
@@ -779,14 +785,20 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
         session?.settingsOperationActive == true || session?.settingsModalActive == true
     }
 
+    deinit {
+        removeClickMonitors()
+    }
+
     func show(store: MappingStore, permitsKeyboardFocus: @escaping () -> Bool = { true },
               runtimeStatuses: @escaping () -> [KeymapRuntimeStatus] = { [] },
               onRecordingChanged: @escaping (Bool) -> Void = { _ in },
+              onActionHUDChanged: @escaping (Bool) -> Void = { _ in },
               onAudioChanged: @escaping () -> Void = {}) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
                 self?.show(store: store, permitsKeyboardFocus: permitsKeyboardFocus,
                            runtimeStatuses: runtimeStatuses, onRecordingChanged: onRecordingChanged,
+                           onActionHUDChanged: onActionHUDChanged,
                            onAudioChanged: onAudioChanged)
             }
             return
@@ -809,8 +821,23 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
         let session = KeymapOverlaySession(store: store, route: route)
         session.runtimeStatuses = runtimeStatuses
         session.onRecordingChanged = onRecordingChanged
+        session.onActionHUDChanged = onActionHUDChanged
         session.onAudioChanged = onAudioChanged
         session.onClose = { [weak self] in self?.close() }
+        session.presentFilePanel = { [weak self] filePanel, completion in
+            guard let hostWindow = self?.panel else {
+                completion(filePanel.runModal())
+                return
+            }
+            let originalLevel = hostWindow.level
+            hostWindow.level = .normal
+            NSApp.activate(ignoringOtherApps: true)
+            filePanel.beginSheetModal(for: hostWindow) { [weak hostWindow] response in
+                hostWindow?.level = originalLevel
+                completion(response)
+            }
+        }
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.permitsKeyboardFocus = permitsKeyboardFocus
         panel.delegate = self
         session.acquireInputFocus = { [weak panel] in
@@ -911,6 +938,10 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
 
     func close() {
         removeClickMonitors()
+        if let sheet = panel?.attachedSheet {
+            panel?.endSheet(sheet)
+        }
+        endEditorKeyboardInput()
         session?.interruptRecording()
         panel?.delegate = nil
         panel?.orderOut(nil)
@@ -1466,10 +1497,10 @@ struct KeymapOverlayView: View {
             Label(session.message ?? "点击空白处返回 · 点击窗口外关闭", systemImage: session.message == nil ? "info.circle" : session.feedback.symbol)
                 .font(.system(size: 14))
                 .foregroundStyle(session.feedback == .error && session.message != nil ? Color.red : KeymapConsolePalette.secondary)
-                .lineLimit(1)
-                .frame(height: 22)
+                .lineLimit(2)
+                .frame(minHeight: 22)
                 .help(session.message ?? "")
-            KeymapRuntimeStatusBar(provider: session.runtimeStatuses, availableWidth: availableWidth) { status in
+            KeymapRuntimeStatusBar(provider: session.runtimeStatuses, availableWidth: availableWidth, isActive: !session.settingsVisible) { status in
                 switch status.id {
                 case "voice": session.request(.select(.microphone))
                 case "audio": session.request(.settingsAt("devices"))
@@ -1904,30 +1935,40 @@ private struct KeymapVoiceEditor: View {
 private struct KeymapRuntimeStatusBar: View {
     let provider: () -> [KeymapRuntimeStatus]
     let availableWidth: CGFloat
+    var isActive: Bool = true
     let onSelect: (KeymapRuntimeStatus) -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let statuses = provider()
-            if !statuses.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("运行状态", systemImage: "waveform.path")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(KeymapConsolePalette.primary)
-                    let count = KeymapOverlayLayout.statusColumnCount(availableWidth: availableWidth - 28)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8, alignment: .leading), count: count),
-                              alignment: .leading, spacing: 8) {
-                        ForEach(statuses) { status in
-                            Button { onSelect(status) } label: { chip(status).contentShape(Rectangle()) }
-                                .buttonStyle(.plain)
-                        }
+        if isActive {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                statusBarContent
+            }
+        } else {
+            statusBarContent
+        }
+    }
+
+    @ViewBuilder
+    private var statusBarContent: some View {
+        let statuses = provider()
+        if !statuses.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("运行状态", systemImage: "waveform.path")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(KeymapConsolePalette.primary)
+                let count = KeymapOverlayLayout.statusColumnCount(availableWidth: availableWidth - 28)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8, alignment: .leading), count: count),
+                          alignment: .leading, spacing: 8) {
+                    ForEach(statuses) { status in
+                        Button { onSelect(status) } label: { chip(status).contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.30), in: RoundedRectangle(cornerRadius: 12))
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.black.opacity(0.30), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
@@ -1946,7 +1987,7 @@ private struct KeymapRuntimeStatusBar: View {
                     .lineLimit(2)
             }
         }
-        .frame(height: 47, alignment: .topLeading)
+        .frame(minHeight: 47, alignment: .topLeading)
         .foregroundStyle(KeymapConsolePalette.primary)
         .help(status.title + " · " + status.detail)
     }
