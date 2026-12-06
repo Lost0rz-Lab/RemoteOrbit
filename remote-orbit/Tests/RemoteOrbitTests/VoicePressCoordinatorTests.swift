@@ -887,4 +887,152 @@ final class VoicePressCoordinatorTests: XCTestCase {
     private func waitForCoordinatorTiming(_ interval: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(interval))
     }
+
+    func testReleaseDuringPendingVirtualHIDBeginEndsVirtualHIDWithoutOpeningDirectSession() {
+        let provider = DeferredVirtualHIDProvider()
+        let owner = VoiceShortcutHIDSessionOwner(
+            provider: provider,
+            physicalModifierKeyCodesProvider: { [] }
+        )
+        var fireTimer: (() -> Void)?
+        let press = VoicePressCoordinator(
+            virtualHIDSessionOwner: owner,
+            candidateTimerFactory: { _, fire in
+                fireTimer = fire
+                return VoicePressCandidateTimer(cancelAction: {})
+            }
+        )
+        defer {
+            press.stop()
+            AudioPipe.shared.cancelPreparedRemoteInputSelection()
+            VoiceAttemptDiagnostics.shared.end(sessionID: nil)
+        }
+
+        var observedStates: [VoicePressCoordinator.State] = []
+        var promotedCount = 0
+        var prewarmCancelCount = 0
+        var leaseReleaseCount = 0
+        press.onStateChanged = { observedStates.append($0) }
+        press.onLongOnlyCandidatePromoted = { _, _ in promotedCount += 1 }
+        press.onRemoteTransportCancellation = { prewarmCancelCount += 1 }
+        press.onRemoteInputLeaseRelease = { leaseReleaseCount += 1 }
+
+        let profile = VoiceInputProfile(
+            id: "chord-ab",
+            displayName: "Command + Option",
+            binding: .modifierChord(modifierKeyCodes: [55, 58])
+        )
+        let sessionID = UUID()
+        XCTAssertTrue(
+            press.keyDown(
+                sessionID: sessionID,
+                preparesRemoteTransport: true,
+                profile: profile
+            )
+        )
+
+        fireTimer?()
+        let beginSubmitted = expectation(description: "VirtualHID begin submitted")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                if provider.hasPendingBegin {
+                    beginSubmitted.fulfill()
+                    return
+                }
+                usleep(2_000)
+            }
+        }
+        wait(for: [beginSubmitted], timeout: 2.5)
+        XCTAssertEqual(provider.requests.map(\.operation), [.begin])
+
+        // Physical release arrives while VirtualHID begin IPC is still in flight.
+        XCTAssertTrue(press.keyUp())
+
+        // Now VirtualHID begin resolves as queued.
+        provider.completePendingBegin(.queued)
+        let releaseCompleted = expectation(description: "VirtualHID neutral release completes")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                if provider.requests.count >= 2 && !owner.hasUnresolvedOwnership {
+                    releaseCompleted.fulfill()
+                    return
+                }
+                usleep(2_000)
+            }
+        }
+        wait(for: [releaseCompleted], timeout: 2.5)
+        waitForCoordinatorTiming(0.05)
+
+        XCTAssertTrue(observedStates.isEmpty, "released-during-begin must never enter .opening/.streaming/.draining")
+        XCTAssertEqual(promotedCount, 0)
+        XCTAssertEqual(prewarmCancelCount, 1)
+        XCTAssertGreaterThanOrEqual(leaseReleaseCount, 1)
+        XCTAssertFalse(press.remoteInputLeaseHeldForTesting)
+        XCTAssertEqual(press.currentStateForTesting, .idle)
+        XCTAssertFalse(press.hasLongOnlyCandidateForTesting)
+        XCTAssertNil(press.currentGestureIDForDiagnostics)
+        XCTAssertEqual(provider.requests.map(\.operation), [.begin, .release])
+        XCTAssertFalse(owner.hasUnresolvedOwnership)
+    }
+}
+
+private final class DeferredVirtualHIDProvider: VoiceShortcutHIDReportProvider {
+    private let lock = NSLock()
+    private var storedRequests: [VoiceShortcutHIDRequest] = []
+    private var pendingBegin: (VoiceShortcutHIDRequest, (VoiceShortcutHIDProviderReply) -> Void)?
+
+    var state: VoiceShortcutHIDProviderState {
+        .ready(
+            packageVersion: VoiceShortcutHIDProviderContract.packageVersion,
+            clientProtocolVersion: 7,
+            connectionGeneration: 41,
+            keyboardReady: true
+        )
+    }
+
+    var requests: [VoiceShortcutHIDRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedRequests
+    }
+
+    var hasPendingBegin: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingBegin != nil
+    }
+
+    func perform(
+        _ request: VoiceShortcutHIDRequest,
+        completion: @escaping (VoiceShortcutHIDProviderReply) -> Void
+    ) {
+        lock.lock()
+        storedRequests.append(request)
+        if request.operation == .begin {
+            pendingBegin = (request, completion)
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        completion(VoiceShortcutHIDProviderReply(
+            connectionGeneration: request.connectionGeneration,
+            requestSequence: request.requestSequence,
+            outcome: .queued
+        ))
+    }
+
+    func completePendingBegin(_ outcome: VoiceShortcutHIDSubmissionOutcome) {
+        lock.lock()
+        let entry = pendingBegin
+        pendingBegin = nil
+        lock.unlock()
+        guard let entry else { return }
+        entry.1(VoiceShortcutHIDProviderReply(
+            connectionGeneration: entry.0.connectionGeneration,
+            requestSequence: entry.0.requestSequence,
+            outcome: outcome
+        ))
+    }
 }

@@ -1119,4 +1119,82 @@ final class BLEBridgeTests: XCTestCase {
             )
         )
     }
+
+    func testRemoteAudioStopBeforePhysicalReleaseClearsMicOpenAndAllowsImmediateNextMicOpen() {
+        let bridge = BLEBridge()
+        defer { bridge.stop() }
+
+        bridge.requestVoiceActivationForTesting()
+        XCTAssertTrue(bridge.micOpenRequestedForTesting)
+        XCTAssertEqual(bridge.micOpenRequestCountForTesting, 1)
+
+        bridge.receiveAudioStartForTesting(reason: 0x02, streamID: 0x21)
+        bridge.receiveAudioStopForTesting(reason: 0x02)
+
+        XCTAssertFalse(bridge.micOpenRequestedForTesting)
+
+        bridge.releasePhysicalVoiceInputForTesting()
+        XCTAssertFalse(bridge.postReleaseGraceWaitingForTesting)
+        XCTAssertFalse(bridge.voiceInputRequestedForTesting)
+        XCTAssertEqual(bridge.micCloseRequestCountForTesting, 0)
+
+        bridge.requestVoiceActivationForTesting()
+        XCTAssertEqual(bridge.micOpenRequestCountForTesting, 2)
+        XCTAssertTrue(bridge.micOpenRequestedForTesting)
+    }
+
+    func testMicOpenErrorClearsMicOpenRequestedAndNotifiesStreamingFalse() {
+        let bridge = BLEBridge()
+        defer { bridge.stop() }
+
+        var streamingEvents: [Bool] = []
+        bridge.onStreamingChanged = { streaming, _ in streamingEvents.append(streaming) }
+
+        bridge.requestVoiceActivationForTesting()
+        XCTAssertTrue(bridge.micOpenRequestedForTesting)
+        XCTAssertTrue(bridge.voiceInputRequestedForTesting)
+
+        bridge.receiveMicOpenErrorForTesting(code: 0x0001)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(bridge.micOpenRequestedForTesting)
+        XCTAssertFalse(bridge.voiceInputRequestedForTesting)
+        XCTAssertFalse(bridge.postReleaseGraceWaitingForTesting)
+        XCTAssertTrue(bridge.canReuseReadyTransportForTesting)
+        XCTAssertEqual(streamingEvents, [false])
+
+        bridge.requestVoiceActivationForTesting()
+        XCTAssertEqual(bridge.micOpenRequestCountForTesting, 2)
+        XCTAssertTrue(bridge.micOpenRequestedForTesting)
+    }
+
+    func testAudioFrameCallbackFiresOncePerStream() {
+        let bridge = BLEBridge()
+        defer { bridge.stop() }
+
+        var audioFrameCount = 0
+        bridge.onAudioFrame = { audioFrameCount += 1 }
+
+        bridge.prepareReadyTransportForTesting()
+        bridge.requestVoiceActivationForTesting()
+        bridge.receiveAudioStartForTesting(reason: 0x02, streamID: 0x31)
+
+        let packet = Data(repeating: 0, count: 120)
+        bridge.receiveAudioPacketForTesting(packet)
+        bridge.receiveAudioPacketForTesting(packet)
+        bridge.receiveAudioPacketForTesting(packet)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(audioFrameCount, 1)
+
+        bridge.beginAudioStopDrainForTesting()
+        bridge.completeAudioStopDrainForTesting()
+        bridge.requestVoiceActivationForTesting()
+        bridge.receiveAudioStartForTesting(reason: 0x02, streamID: 0x32)
+        bridge.receiveAudioPacketForTesting(packet)
+        bridge.receiveAudioPacketForTesting(packet)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(audioFrameCount, 2)
+    }
 }

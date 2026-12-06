@@ -373,4 +373,64 @@ final class AudioPipeTests: XCTestCase {
         }
         return output
     }
+
+    func testWaitForOutputDrainBoundedTimeoutCompletesAndResetsRingWhenNoIOProcRenders() {
+        let pipe = AudioPipe.shared
+        _ = pipe.setRemoteActive(false)
+        pipe.endRemoteCandidate()
+        _ = pipe.setRemoteActive(true)
+        pipe.feed(samples: Array(repeating: Int16(5), count: 160))
+        XCTAssertGreaterThan(pipe.queuedOutputFrames, 0)
+
+        _ = pipe.setRemoteActive(false)
+        let completion = expectation(description: "bounded drain timeout completes")
+        pipe.waitForOutputDrain(timeout: 0.05) {
+            XCTAssertTrue(Thread.isMainThread)
+            completion.fulfill()
+        }
+
+        wait(for: [completion], timeout: 1.0)
+        XCTAssertEqual(pipe.queuedOutputFrames, 0)
+    }
+
+    func testWaitForOutputDrainCompletesImmediatelyWhenOutputDeviceRequiredAndNotReady() {
+        let pipe = AudioPipe.shared
+        _ = pipe.setRemoteActive(false)
+        pipe.endRemoteCandidate()
+        _ = pipe.setRemoteActive(true)
+        pipe.feed(samples: Array(repeating: Int16(5), count: 160))
+        XCTAssertGreaterThan(pipe.queuedOutputFrames, 0)
+
+        _ = pipe.setRemoteActive(false)
+        let completion = expectation(description: "unready output device completes drain immediately")
+        pipe.waitForOutputDrain(requiresReadyOutputDevice: true) {
+            XCTAssertTrue(Thread.isMainThread)
+            completion.fulfill()
+        }
+
+        wait(for: [completion], timeout: 1.0)
+        XCTAssertEqual(pipe.queuedOutputFrames, 0)
+    }
+
+    func testSetRemoteActiveSchedulesPrebufferAheadOfSubsequentFeed() {
+        let pipe = AudioPipe.shared
+        _ = pipe.setRemoteActive(false)
+        pipe.endRemoteCandidate()
+        pipe.beginRemoteCandidate()
+
+        let prebuffer = Array(repeating: Int16(12_000), count: 720)
+        pipe.feed(samples: prebuffer)
+
+        XCTAssertEqual(pipe.setRemoteActive(true), prebuffer.count)
+
+        let liveSamples = Array(repeating: Int16(-12_000), count: 720)
+        pipe.feed(samples: liveSamples)
+
+        let rendered = render(pipe, frames: 480)
+        XCTAssertTrue(rendered.contains { $0 > 0.01 })
+        XCTAssertFalse(rendered.contains { $0 < -0.01 }, "prebuffered samples must render before subsequent live feed")
+
+        _ = pipe.setRemoteActive(false)
+        pipe.endRemoteCandidate()
+    }
 }

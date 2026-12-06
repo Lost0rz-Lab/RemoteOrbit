@@ -642,6 +642,20 @@ final class VoiceKeyFilterTests: XCTestCase {
         XCTAssertEqual(harness.resources.removeCount, 0)
     }
 
+    func testSkipVoiceKeyFlippingTrueMidHoldClearsVoiceKeyIsDown() {
+        let filter = VoiceKeyFilter(
+            syntheticOptionTrigger: VoiceOptionTrigger(keyedEventSink: { _, _ in })
+        )
+        filter.setVoiceKeyIsDownForTesting(true)
+        XCTAssertTrue(filter.isVoiceKeyHeld)
+        XCTAssertTrue(filter.hasActiveHardwareTriggerOwnership)
+
+        filter.skipVoiceKey = true
+
+        XCTAssertFalse(filter.isVoiceKeyHeld)
+        XCTAssertFalse(filter.hasActiveHardwareTriggerOwnership)
+    }
+
     private func makeTapLifecycleHarness(
         createResults: [Bool],
         removalResults: [Bool] = []

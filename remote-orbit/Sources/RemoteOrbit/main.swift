@@ -1261,6 +1261,30 @@ final class VoicePressCoordinator {
             return
         }
 
+        if !candidate.isStillHeld {
+            logAdmissionDecision(
+                sessionID: candidate.sessionID,
+                result: "cancelled",
+                reason: "released_during_virtual_hid_begin"
+            )
+            if candidate.routePreparedBeforeVirtualHID {
+                AudioPipe.shared.cancelPreparedRemoteInputSelection()
+            }
+            if candidate.promotingPendingHardwareRepress {
+                pendingRepress = nil
+                deferredRepressAwaitingActivation = false
+                deferredRepressWaitReason = nil
+                clearPendingDirectHardwareRepressState()
+            }
+            virtualHIDSessionOwner.end(sessionID: sessionID) { [weak virtualHIDSessionOwner] neutralQueued in
+                if !neutralQueued {
+                    virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in }
+                }
+            }
+            finishFailedLongOnlyCandidate(candidate, abortVirtualHID: false)
+            return
+        }
+
         let activated = startDirectVoicePress(
             sessionID: candidate.sessionID,
             profile: candidate.profile,
@@ -1302,7 +1326,10 @@ final class VoicePressCoordinator {
         }
     }
 
-    private func finishFailedLongOnlyCandidate(_ candidate: LongOnlyCandidate) {
+    private func finishFailedLongOnlyCandidate(
+        _ candidate: LongOnlyCandidate,
+        abortVirtualHID: Bool = true
+    ) {
         defer { releaseRemoteInputLeaseIfUnowned() }
         if candidate.triggerStrategy == .syntheticHandoff {
             _ = onHardwareOptionGateShortHandoffReleased?(candidate.sessionID)
@@ -1313,9 +1340,13 @@ final class VoicePressCoordinator {
                     ?? false
             }
         } else if virtualHIDApplies(to: candidate.profile) {
-            virtualHIDSessionOwner?.abort(sessionID: candidate.sessionID) { _ in }
+            if abortVirtualHID {
+                virtualHIDSessionOwner?.abort(sessionID: candidate.sessionID) { _ in }
+            }
         } else if candidate.virtualHIDBeginPending {
-            virtualHIDSessionOwner?.abort(sessionID: candidate.sessionID) { _ in }
+            if abortVirtualHID {
+                virtualHIDSessionOwner?.abort(sessionID: candidate.sessionID) { _ in }
+            }
         } else if candidate.triggerStrategy == .voiceShortcutChord {
             _ = voiceShortcutEmitter.abort(sessionID: candidate.sessionID)
         } else {
@@ -2623,6 +2654,10 @@ final class VoiceKeyFilter {
         defer { tapCallbackDidExit() }
         body()
     }
+
+    func setVoiceKeyIsDownForTesting(_ isDown: Bool) {
+        voiceKeyIsDown = isDown
+    }
     var onVoiceKeyDown: (() -> Void)?
     var onVoiceKeyUp: (() -> Void)?
     var onSuppressedHardwareTriggerSafelyClosed: ((UUID) -> Void)?
@@ -3451,7 +3486,13 @@ final class VoiceKeyFilter {
     }
 
     /// HIDMonitor 活跃时跳过语音键处理（防止双重触发）。
-    var skipVoiceKey = false
+    var skipVoiceKey = false {
+        didSet {
+            if skipVoiceKey && !oldValue && voiceKeyIsDown {
+                voiceKeyIsDown = false
+            }
+        }
+    }
     /// 多键组合模式由 VirtualHID 发送目标修饰键时，抑制单键 `momentary` 对照错配噪声日志。
     var suppressMappedTriggerMismatchDiagnostics = false
 
@@ -4169,6 +4210,9 @@ final class VoiceKeyFilter {
 
             if keyCode == VK.voiceKey {
                 if filter.skipVoiceKey {
+                    if type == .keyUp, filter.voiceKeyIsDown {
+                        filter.voiceKeyIsDown = false
+                    }
                     return Unmanaged.passUnretained(event)
                 }
                 if type == .keyDown {
@@ -4316,6 +4360,12 @@ final class VoiceKeyFilter {
             voiceKeyIsDown = false
             onVoiceKeyUp?()
         }
+        _ = tapResourceLifecycle.removeAndVerifyAbsence()
+    }
+
+    deinit {
+        cancelSuppressedTriggerReleaseCompletion()
+        voiceKeyIsDown = false
         _ = tapResourceLifecycle.removeAndVerifyAbsence()
     }
 }
@@ -6231,6 +6281,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if self.reconnectHeldButtons.contains(button) {
                 if isDown {
+                    self.mappingStore.cancelPress(for: button)
                     print(
                         "[HID] \(button.displayName) reconnect re-announcement; "
                             + "ignore as new click"
@@ -6238,6 +6289,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 self.reconnectHeldButtons.remove(button)
+                self.mappingStore.cancelPress(for: button)
                 print("[HID] \(button.displayName) reconnect release recovered")
                 return
             }
@@ -6426,6 +6478,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         hidMonitor.onButtonRepeat = { [weak self] button in
             guard let self else { return }
+            guard !self.reconnectHeldButtons.contains(button) else { return }
             guard !self.mappingStore.activePressGestureProfile(for: button)
                 .usesAdvancedGestures else { return }
             let binding = self.mappingStore.activePressBinding(for: button)
