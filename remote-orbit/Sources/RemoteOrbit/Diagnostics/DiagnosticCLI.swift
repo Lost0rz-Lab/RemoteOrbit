@@ -212,7 +212,7 @@ enum DiagnosticCLI {
         while index < arguments.count {
             let option = arguments[index]
             guard index + 1 < arguments.count else {
-                throw DiagnosticCLIError.usage("missing value for (option)")
+                throw DiagnosticCLIError.usage("missing value for \(option)")
             }
             let value = arguments[index + 1]
             switch option {
@@ -232,7 +232,7 @@ enum DiagnosticCLI {
                 }
                 endWallTimestampUnixMilliseconds = parsed
             default:
-                throw DiagnosticCLIError.usage("unknown export option: (option)")
+                throw DiagnosticCLIError.usage("unknown export option: \(option)")
             }
             index += 2
         }

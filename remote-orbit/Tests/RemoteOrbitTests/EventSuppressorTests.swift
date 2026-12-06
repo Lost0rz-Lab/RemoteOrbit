@@ -80,6 +80,34 @@ final class EventSuppressorTests: XCTestCase {
         XCTAssertFalse(suppressor.handle(type: .keyUp, event: unrelatedUp))
     }
 
+    func testClearAllHeldReleasesHeldAndPendingStateAfterDisconnect() throws {
+        let suppressor = EventSuppressor()
+        suppressor.updateHeld(button: .microphone, isDown: true)
+
+        let heldDown = try keyboardEvent(keyCode: 96, isDown: true)
+        XCTAssertTrue(suppressor.handle(type: .keyDown, event: heldDown))
+
+        suppressor.arm(button: .ok, edge: .down)
+        suppressor.clearAllHeld()
+
+        let macF5Down = try keyboardEvent(keyCode: 96, isDown: true)
+        let macF5Up = try keyboardEvent(keyCode: 96, isDown: false)
+        let macReturnDown = try keyboardEvent(keyCode: 36, isDown: true)
+        XCTAssertFalse(suppressor.handle(type: .keyDown, event: macF5Down))
+        XCTAssertFalse(suppressor.handle(type: .keyUp, event: macF5Up))
+        XCTAssertFalse(suppressor.handle(type: .keyDown, event: macReturnDown))
+    }
+
+    func testEmptySuppressorPassesNativeKeyboardAndSystemEvents() throws {
+        let suppressor = EventSuppressor()
+        let keyDown = try keyboardEvent(keyCode: 0, isDown: true)
+        let keyUp = try keyboardEvent(keyCode: 0, isDown: false)
+
+        XCTAssertFalse(suppressor.handle(type: .keyDown, event: keyDown))
+        XCTAssertFalse(suppressor.handle(type: .keyUp, event: keyUp))
+        XCTAssertFalse(try handleSystemKey(1, edge: .down, with: suppressor))
+    }
+
     private func handleSystemKey(
         _ keyType: Int32,
         edge: RemoteEventEdge,

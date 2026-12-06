@@ -447,6 +447,43 @@ final class DiagnosticHardeningTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: logURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: writer.rotatedFileURL.path))
     }
+
+    func testShellQuoteEscapesPathsAndPreventsCommandInjection() {
+        XCTAssertEqual(
+            InstallationRepair.shellQuote("/Applications/RemoteOrbit.app"),
+            "'/Applications/RemoteOrbit.app'"
+        )
+        XCTAssertEqual(
+            InstallationRepair.shellQuote("/tmp/My App/RemoteOrbit.app"),
+            "'/tmp/My App/RemoteOrbit.app'"
+        )
+        XCTAssertEqual(
+            InstallationRepair.shellQuote("a'b"),
+            "'a'\\''b'"
+        )
+        XCTAssertEqual(
+            InstallationRepair.shellQuote("/tmp/a'$(id)'b"),
+            "'/tmp/a'\\''$(id)'\\''b'"
+        )
+        XCTAssertEqual(
+            InstallationRepair.shellQuote("/tmp/`uname`;\"x\"'y"),
+            "'/tmp/`uname`;\"x\"'\\''y'"
+        )
+    }
+
+    func testDisabledLogWriteAndPrintDoNotEvaluateAutoclosureMessage() {
+        DiagnosticsRuntimeGate.shared.configureForTesting(loggingEnabled: false)
+        var evaluationCount = 0
+        func makeMessage() -> String {
+            evaluationCount += 1
+            return "expensive-log-message"
+        }
+
+        Log.write(makeMessage())
+        print(makeMessage())
+
+        XCTAssertEqual(evaluationCount, 0)
+    }
 }
 
 private final class HardeningCapturingAuthority: DiagnosticAuthority {

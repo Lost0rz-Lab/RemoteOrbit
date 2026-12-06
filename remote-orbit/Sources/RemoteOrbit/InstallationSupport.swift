@@ -267,27 +267,14 @@ enum InstallationRepair {
         """
         // Keep the command in an AppleScript string so the password dialog is
         // owned by macOS rather than asking the app to handle credentials.
-        let authorizedScript = "do shell script \(appleScriptQuote(command)) with administrator privileges"
-
         DispatchQueue.global(qos: .userInitiated).async {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = ["-e", authorizedScript]
-            process.standardOutput = output
-            process.standardError = output
-
             do {
-                try process.run()
-                process.waitUntilExit()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                let message = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let result = try runAuthorizedScript(command)
                 DispatchQueue.main.async {
-                    if process.terminationStatus == 0 {
+                    if result.terminationStatus == 0 {
                         completion(.success(()))
                     } else {
-                        completion(.failure(RepairError.failed(process.terminationStatus, message)))
+                        completion(.failure(RepairError.failed(result.terminationStatus, result.message)))
                     }
                 }
             } catch {
@@ -298,8 +285,28 @@ enum InstallationRepair {
         }
     }
 
-    private static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\\"'\\\"'") + "'"
+    static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func runAuthorizedScript(
+        _ command: String
+    ) throws -> (terminationStatus: Int32, message: String) {
+        let authorizedScript = "do shell script \(appleScriptQuote(command)) with administrator privileges"
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", authorizedScript]
+        process.standardOutput = output
+        process.standardError = output
+
+        try process.run()
+        // Drain pipe before waiting so >64KB stdout/stderr cannot deadlock.
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let message = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (process.terminationStatus, message)
     }
 
     private static func appleScriptQuote(_ value: String) -> String {
@@ -355,25 +362,13 @@ enum InstallationRepair {
         set -e
         \(hidHelperDaemonInstallScript(helperURL: helperURL))
         """
-        let authorizedScript = "do shell script \(appleScriptQuote(command)) with administrator privileges"
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = ["-e", authorizedScript]
-            process.standardOutput = output
-            process.standardError = output
-
             do {
-                try process.run()
-                process.waitUntilExit()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                let message = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard process.terminationStatus == 0 else {
+                let result = try runAuthorizedScript(command)
+                guard result.terminationStatus == 0 else {
                     DispatchQueue.main.async {
-                        completion(.failure(RepairError.failed(process.terminationStatus, message)))
+                        completion(.failure(RepairError.failed(result.terminationStatus, result.message)))
                     }
                     return
                 }
@@ -450,25 +445,13 @@ enum InstallationRepair {
         fi
         \(hidHelperDaemonInstallScript(helperURL: helperURL))
         """
-        let authorizedScript = "do shell script \(appleScriptQuote(command)) with administrator privileges"
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = ["-e", authorizedScript]
-            process.standardOutput = output
-            process.standardError = output
-
             do {
-                try process.run()
-                process.waitUntilExit()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                let message = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard process.terminationStatus == 0 else {
+                let result = try runAuthorizedScript(command)
+                guard result.terminationStatus == 0 else {
                     DispatchQueue.main.async {
-                        completion(.failure(RepairError.failed(process.terminationStatus, message)))
+                        completion(.failure(RepairError.failed(result.terminationStatus, result.message)))
                     }
                     return
                 }

@@ -57,6 +57,10 @@ final class EventSuppressor {
 
     private(set) var isRunning = false
 
+    deinit {
+        stop()
+    }
+
     @discardableResult
     func start() -> Bool {
         if isRunning { return true }
@@ -120,6 +124,15 @@ final class EventSuppressor {
     func setRemotePowerSuppressionEnabled(_ enabled: Bool) {
         lock.lock()
         remotePowerSuppressionEnabled = enabled
+        lock.unlock()
+    }
+
+    func clearAllHeld() {
+        lock.lock()
+        heldNativeEvents.removeAll()
+        pendingEvents.removeAll()
+        suppressedNativeKeyDowns.removeAll()
+        recentlyReleasedNativeEvents.removeAll()
         lock.unlock()
     }
 
@@ -195,16 +208,18 @@ final class EventSuppressor {
         guard let descriptor = descriptor(type: type, event: event) else { return false }
 
         lock.lock()
-        let powerSuppressionEnabled = remotePowerSuppressionEnabled
-        lock.unlock()
         if Self.shouldSuppressRemotePowerEvent(
             descriptor.event,
-            remotePowerSuppressionEnabled: powerSuppressionEnabled
+            remotePowerSuppressionEnabled: remotePowerSuppressionEnabled
         ) {
+            lock.unlock()
             return true
         }
+        if heldNativeEvents.isEmpty && pendingEvents.isEmpty && recentlyReleasedNativeEvents.isEmpty {
+            lock.unlock()
+            return false
+        }
         let now = ProcessInfo.processInfo.systemUptime
-        lock.lock()
         removeExpiredEvents(now: now)
 
         // Once the HID edge says the remote button is down, every matching
@@ -315,9 +330,13 @@ final class EventSuppressor {
     }
 
     private func removeExpiredEvents(now: TimeInterval) {
-        pendingEvents.removeAll { $0.expiresAt <= now }
-        recentlyReleasedNativeEvents = recentlyReleasedNativeEvents.filter {
-            $0.value > now
+        if !pendingEvents.isEmpty {
+            pendingEvents.removeAll { $0.expiresAt <= now }
+        }
+        if !recentlyReleasedNativeEvents.isEmpty {
+            recentlyReleasedNativeEvents = recentlyReleasedNativeEvents.filter {
+                $0.value > now
+            }
         }
     }
 

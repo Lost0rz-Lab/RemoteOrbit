@@ -273,6 +273,98 @@ final class VoiceShortcutHIDTests: XCTestCase {
         XCTAssertTrue(end(owner, accepted[0]))
     }
 
+    func testUnixSocketReconnectBackoffDoublesUpToCapAndResetsOnRefreshAndConnect() {
+        // 1. Pure schedule helper: default 1.0s -> 2 -> 4 -> 8 -> 16 -> 30 -> 30
+        var delay = 1.0
+        var schedule: [TimeInterval] = []
+        for _ in 0..<6 {
+            delay = VoiceShortcutHIDUnixSocketProvider.nextReconnectDelay(
+                after: delay,
+                baseInterval: 1.0,
+                maxInterval: 30.0
+            )
+            schedule.append(delay)
+        }
+        XCTAssertEqual(schedule, [2.0, 4.0, 8.0, 16.0, 30.0, 30.0])
+
+        // Small test interval preserves proportional cap (0.1s -> 3.0s)
+        XCTAssertEqual(
+            VoiceShortcutHIDUnixSocketProvider.nextReconnectDelay(
+                after: 1.6,
+                baseInterval: 0.1,
+                maxInterval: 3.0
+            ),
+            3.0,
+            accuracy: 0.0001
+        )
+
+        // 2. Live provider backs off on failed connect, resets on refreshStatusNow() & connect
+        let shortSuffix = String(UUID().uuidString.prefix(8))
+        let socketPath = "/tmp/rohid-backoff-\(shortSuffix).sock"
+        defer { unlink(socketPath) }
+
+        let provider = VoiceShortcutHIDUnixSocketProvider(
+            socketPath: socketPath,
+            reconnectInterval: 0.05,
+            maxReconnectInterval: 0.4
+        )
+        provider.start()
+
+        let backedOff = expectation(description: "backoff increases after failed connect")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(1.5)
+            while Date() < deadline {
+                if provider.currentReconnectDelayForTesting >= 0.2 {
+                    backedOff.fulfill()
+                    return
+                }
+                usleep(10_000)
+            }
+        }
+        wait(for: [backedOff], timeout: 2.0)
+
+        provider.refreshStatusNow()
+        let resetByRefresh = expectation(description: "refreshStatusNow resets backoff")
+        DispatchQueue.global().async {
+            // refreshStatusNow triggers connectLocked() immediately, which fails and schedules
+            // the first retry using base 0.05 (advancing next delay to 0.10).
+            usleep(30_000)
+            if provider.currentReconnectDelayForTesting <= 0.1001 {
+                resetByRefresh.fulfill()
+            }
+        }
+        wait(for: [resetByRefresh], timeout: 1.0)
+
+        let transport = ComboRecordingHelperTransport()
+        let manager = RemoteOrbitHIDHelperSessionManager(
+            transport: transport,
+            physicalModifierKeyCodesProvider: { [] }
+        )
+        let server = RemoteOrbitHIDUnixSocketServer(
+            socketPath: socketPath,
+            socketMode: 0o600,
+            manager: manager,
+            peerAuthPolicy: .sameProcessForTesting()
+        )
+        XCTAssertTrue(server.start())
+        defer { server.stop() }
+
+        let connected = expectation(description: "connects and resets delay to base")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                if provider.isDaemonConnected {
+                    connected.fulfill()
+                    return
+                }
+                usleep(10_000)
+            }
+        }
+        wait(for: [connected], timeout: 2.5)
+        XCTAssertEqual(provider.currentReconnectDelayForTesting, 0.05, accuracy: 0.0001)
+        provider.stop()
+    }
+
     private func begin(
         _ owner: VoiceShortcutHIDSessionOwner,
         _ id: UUID,
