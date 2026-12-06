@@ -24,8 +24,32 @@ final class KeymapOverlayTests: XCTestCase {
         }
     }
 
+    func testDisabledActionHUDNeverCreatesWindowsForAnyPhase() {
+        let hud = RemoteActionHUD(isEnabled: { false })
+        let states: [RemoteActionHUDState] = [.pending, .voiceStarting, .voiceAudioReady,
+                                             .recording, .ending, .queued, .success, .failure]
+        let app = NSApplication.shared
+        let before = Set(app.windows.map { ObjectIdentifier($0) })
+        let visibleBefore = Set(app.windows.filter { $0.isVisible }.map { ObjectIdentifier($0) })
+        for button in RemoteButton.allCases {
+            for state in states {
+                for keepsVisible in [false, true] {
+                    hud.show(button: button, gesture: "长按", action: "测试",
+                             state: state, keepsVisible: keepsVisible)
+                    XCTAssertEqual(Set(app.windows.map { ObjectIdentifier($0) }), before)
+                    XCTAssertEqual(Set(app.windows.filter { $0.isVisible }.map { ObjectIdentifier($0) }),
+                                   visibleBefore)
+                    hud.dismiss()
+                }
+            }
+        }
+        XCTAssertEqual(Set(app.windows.map { ObjectIdentifier($0) }), before)
+        XCTAssertEqual(Set(app.windows.filter { $0.isVisible }.map { ObjectIdentifier($0) }),
+                       visibleBefore)
+    }
+
     func testActionHUDNativeLayoutCentersTitleAndStateForEveryPhase() throws {
-        let hud = RemoteActionHUD()
+        let hud = RemoteActionHUD(isEnabled: { true })
         let states: [RemoteActionHUDState] = [.pending, .voiceStarting, .voiceAudioReady,
                                              .recording, .ending, .queued, .success, .failure]
         func descendant(_ root: NSView, _ id: String) -> NSView? {
@@ -37,6 +61,10 @@ final class KeymapOverlayTests: XCTestCase {
                            String(repeating: "超长动作名称", count: 20)] {
                 let content = hud.makeContent(button: .microphone, gesture: "长按", action: action, state: state)
                 content.layoutSubtreeIfNeeded()
+                XCTAssertFalse(content is NSVisualEffectView)
+                let fill = try XCTUnwrap(content.layer?.backgroundColor)
+                XCTAssertEqual(fill.alpha, 0.30, accuracy: 0.001)
+                XCTAssertEqual(content.alphaValue, 1, accuracy: 0.001)
                 let row = try XCTUnwrap(descendant(content, "hud-title-row"))
                 let detail = try XCTUnwrap(descendant(content, "hud-detail") as? NSTextField)
                 let title = try XCTUnwrap(descendant(content, "hud-title") as? NSTextField)

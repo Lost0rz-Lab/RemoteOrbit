@@ -3,6 +3,8 @@ import Foundation
 enum AppStorage {
     static let loggingEnabledKey = "RemoteOrbit.loggingEnabled"
     static let recordingEnabledKey = "RemoteOrbit.recordingEnabled"
+    static let actionHUDEnabledKey = "RemoteOrbit.actionHUDEnabled"
+    static let actionHUDPreferenceDidChange = Notification.Name("RemoteOrbit.actionHUDPreferenceDidChange")
     /// Legacy preference retained as the compatibility alias for the
     /// momentary remote-microphone trigger.
     static let voiceTriggerKeyKey = "RemoteOrbit.voiceTriggerKey"
@@ -43,6 +45,7 @@ enum AppStorage {
         UserDefaults.standard.register(defaults: [
             loggingEnabledKey: false,
             recordingEnabledKey: false,
+            actionHUDEnabledKey: false,
             voiceTriggerKeyKey: VoiceTriggerKey.defaultValue.rawValue,
             VoiceInputProfileStore.selectedProfileIDKey:
                 VoiceInputProfile.defaultProfile.id,
@@ -71,6 +74,15 @@ enum AppStorage {
     static var recordingEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: recordingEnabledKey) }
         set { UserDefaults.standard.set(newValue, forKey: recordingEnabledKey) }
+    }
+
+    /// Presentation-only preference. Unset is off, including after upgrades.
+    static var actionHUDEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: actionHUDEnabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: actionHUDEnabledKey)
+            NotificationCenter.default.post(name: actionHUDPreferenceDidChange, object: nil)
+        }
     }
 
     static var voiceTriggerKey: VoiceTriggerKey {

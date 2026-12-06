@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// A small, non-interactive overlay for confirming the action selected by a
-/// physical remote button. It does not activate RemoteOrbit or run a polling
-/// loop, so the current text field or web page keeps focus.
+/// Action and voice phases projected by the input runtime.
 enum RemoteActionHUDState: Equatable {
     case pending
     case voiceStarting
@@ -44,6 +42,23 @@ final class RemoteActionHUD {
     private let panelSize = NSSize(width: 430, height: 78)
     private var panel: NSPanel?
     private var dismissWorkItem: DispatchWorkItem?
+    private let isEnabled: () -> Bool
+    private var preferenceObserver: NSObjectProtocol?
+
+    init(isEnabled: @escaping () -> Bool = { AppStorage.actionHUDEnabled }) {
+        self.isEnabled = isEnabled
+        preferenceObserver = NotificationCenter.default.addObserver(
+            forName: AppStorage.actionHUDPreferenceDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.isEnabled() else { return }
+            self.dismiss()
+        }
+    }
+
+    deinit {
+        if let preferenceObserver { NotificationCenter.default.removeObserver(preferenceObserver) }
+        dismissWorkItem?.cancel()
+    }
 
     func show(
         button: RemoteButton,
@@ -52,6 +67,7 @@ final class RemoteActionHUD {
         state: RemoteActionHUDState,
         keepsVisible: Bool = false
     ) {
+        guard isEnabled() else { return }
         if Thread.isMainThread {
             present(
                 button: button,
@@ -92,6 +108,11 @@ final class RemoteActionHUD {
         state: RemoteActionHUDState,
         keepsVisible: Bool
     ) {
+        // Recheck on the main queue so a queued event cannot resurrect a disabled HUD.
+        guard isEnabled() else {
+            dismissNow()
+            return
+        }
         let panel = panel ?? makePanel()
         self.panel = panel
         dismissWorkItem?.cancel()
@@ -121,22 +142,17 @@ final class RemoteActionHUD {
 
     // Build the actual AppKit content separately from the nonactivating panel
     // so the same layout can be verified without showing a desktop window.
-    func makeContent(button: RemoteButton, gesture: String, action: String, state: RemoteActionHUDState) -> NSVisualEffectView {
-        let content = NSVisualEffectView(frame: NSRect(origin: .zero, size: panelSize))
-        content.material = .hudWindow
-        content.blendingMode = .behindWindow
-        content.state = .active
+    func makeContent(button: RemoteButton, gesture: String, action: String, state: RemoteActionHUDState) -> NSView {
+        // A real alpha-composited fill, not a blur material: text behind the
+        // floating panel remains visible, while the HUD labels stay legible.
+        let content = NSView(frame: NSRect(origin: .zero, size: panelSize))
         content.wantsLayer = true
         content.appearance = NSAppearance(named: .darkAqua)
         content.layer?.cornerRadius = 16
         content.layer?.masksToBounds = true
         content.layer?.borderWidth = 1
         content.layer?.borderColor = NSColor.white.withAlphaComponent(0.30).cgColor
-        let graphite = NSView(frame: content.bounds)
-        graphite.autoresizingMask = [.width, .height]
-        graphite.wantsLayer = true
-        graphite.layer?.backgroundColor = NSColor(KeymapConsolePalette.background).withAlphaComponent(0.72).cgColor
-        content.addSubview(graphite)
+        content.layer?.backgroundColor = NSColor(KeymapConsolePalette.background).withAlphaComponent(0.30).cgColor
 
         let marker = NSImageView(image: markerImage(for: state))
         marker.contentTintColor = state.color
@@ -230,7 +246,7 @@ final class RemoteActionHUD {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
