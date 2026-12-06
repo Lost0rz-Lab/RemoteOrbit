@@ -327,6 +327,7 @@ final class BLEBridge: NSObject {
     private var keepAliveSequence = 0
     private var lastKeepAliveElapsedMilliseconds: Double?
     private var firstAudioAt: Date?
+    private var hasNotifiedAudioFrameForCurrentStream = false
     private var lastAudioAt: Date?
     private var audioStopReceivedAt: Date?
     private var drainFinishedAt: Date?
@@ -554,6 +555,18 @@ final class BLEBridge: NSObject {
     func receiveAudioStopForTesting(reason: UInt8 = 0x02) {
         performOnBLEQueueSynchronously {
             self.handleControl(Data([0x00, reason]))
+        }
+    }
+
+    func receiveMicOpenErrorForTesting(code: UInt16 = 0x0001) {
+        performOnBLEQueueSynchronously {
+            self.handleControl(Data([0x0C, UInt8(code >> 8), UInt8(code & 0xFF)]))
+        }
+    }
+
+    func receiveAudioPacketForTesting(_ data: Data) {
+        performOnBLEQueueSynchronously {
+            self.handleAudio(data)
         }
     }
 
@@ -809,6 +822,15 @@ final class BLEBridge: NSObject {
         if !transportState.voiceInputRequested,
            !transportState.micOpenRequested {
             cancelVoiceTransportPreparationOnBLEQueue()
+            return
+        }
+        if !transportState.micOpenRequested,
+           !isStreaming || audioStopDrainWorkItem != nil {
+            transportState.finishVoiceSession()
+            adoptedPhysicalRetirement = nil
+            releasedHostMicOpenGrace = nil
+            cancelVoiceTransportPreparationOnBLEQueue()
+            updateDiagnosticTransportState()
             return
         }
         guard transportState.deferVoiceInputCloseForPostReleaseGrace() else {
@@ -1317,6 +1339,7 @@ final class BLEBridge: NSObject {
         adoptedPhysicalRetirement = nil
         isStreaming = false
         streamOwnership = .none
+        hasNotifiedAudioFrameForCurrentStream = false
         pendingAudioStopReason = nil
         protocolHandler.endAudioStream()
         audioChar = nil
@@ -2009,6 +2032,7 @@ extension BLEBridge: CBPeripheralDelegate {
             audioStopReceivedAt = nil
             drainFinishedAt = nil
             firstAudioAt = nil
+            hasNotifiedAudioFrameForCurrentStream = false
             lastAudioAt = nil
             maxAudioFrameGap = 0
             streamDrainFrameCount = 0
@@ -2060,6 +2084,12 @@ extension BLEBridge: CBPeripheralDelegate {
             ))
             if cancelPostReleaseGrace(reason: "remote_audio_stop") {
                 transportState.finishVoiceSession()
+            } else {
+                // Remote stopped the stream while the button is still held.
+                // Clear micOpenRequested so release does not arm a spurious
+                // post-release grace and a subsequent press can send MIC_OPEN.
+                transportState.micOpenRequested = false
+                updateDiagnosticTransportState()
             }
             if physicalHTTEdgeActive {
                 physicalHTTEdgeActive = false
@@ -2103,6 +2133,35 @@ extension BLEBridge: CBPeripheralDelegate {
             )
         case .micOpenError(let code):
             print("[BLE] MIC_OPEN 错误: 0x\(String(format: "%04x", code))")
+            VoiceAttemptDiagnostics.shared.stage(
+                "MIC_OPEN_ERROR",
+                state: [
+                    "failure_category": .string("mic_open_error"),
+                    "error_code": .string(String(format: "0x%04x", code)),
+                ]
+            )
+            let wasActive = isStreaming
+                || transportState.micOpenRequested
+                || transportState.voiceInputRequested
+            _ = cancelPostReleaseGrace(reason: "mic_open_error")
+            releasedHostMicOpenGrace = nil
+            transportState.finishVoiceSession()
+            stopKeepAliveTimer()
+            if isStreaming {
+                isStreaming = false
+                streamOwnership = .none
+                hasNotifiedAudioFrameForCurrentStream = false
+                protocolHandler.endAudioStream()
+                AudioPipe.shared.noteRemoteTransportStopReceived()
+            }
+            if physicalHTTEdgeActive {
+                physicalHTTEdgeActive = false
+                notifyPhysicalHTTVoiceEdge(false)
+            }
+            updateDiagnosticTransportState()
+            if wasActive {
+                notifyStreaming(false)
+            }
         case .unknown(let d):
             // Capabilities-handshake uses 0x0B on the control char sometimes;
             // absorb instead of failing noisily.
@@ -2251,7 +2310,10 @@ extension BLEBridge: CBPeripheralDelegate {
         } else {
             AudioPipe.shared.feed(samples: frame.samples)
         }
-        notifyAudioFrame()
+        if !hasNotifiedAudioFrameForCurrentStream {
+            hasNotifiedAudioFrameForCurrentStream = true
+            notifyAudioFrame()
+        }
         let needsLevel = onLevel != nil || Self.diagnosticsEnabled
         if needsLevel {
             levelSumSq += frameSumSquares
@@ -2312,6 +2374,7 @@ extension BLEBridge: CBPeripheralDelegate {
         }
         isStreaming = false
         streamOwnership = .none
+        hasNotifiedAudioFrameForCurrentStream = false
         protocolHandler.endAudioStream()
         if lastAudioAt != nil {
             VoiceTimingLogger.mark("LAST_AUDIO_FRAME")

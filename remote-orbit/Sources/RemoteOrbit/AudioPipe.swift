@@ -26,8 +26,14 @@ final class AudioPipe: NSObject {
 
     static let defaultReceiverReadinessMaxHoldNanoseconds: UInt64 = 320_000_000
     static let receiverHoldMaxSafeBufferedFrames: Int = 36_000
+    static let defaultOutputDrainSafetyTimeout: TimeInterval = 1.5
 
     private let stateLock = NSLock()
+    private let halLifecycleLock = NSLock()
+    private let halListenerQueue = DispatchQueue(
+        label: "com.lost0rz.RemoteOrbit.audio-hal",
+        qos: .userInitiated
+    )
     private var remoteActive = false
     private var remoteCandidateActive = false
     private var inputPreparedForNextActivation = false
@@ -43,15 +49,24 @@ final class AudioPipe: NSObject {
     private var outputIOProcID: AudioDeviceIOProcID?
     private var outputDeviceName: String?
     private var outputDeviceReady = false
+    private var deviceIsAliveListenerDeviceID: AudioDeviceID?
+    private var deviceIsAliveListenerBlock: AudioObjectPropertyListenerBlock?
+    private var hardwareDevicesListenerBlock: AudioObjectPropertyListenerBlock?
     private let outputRing = FixedCapacityPCMFrameRing(
         capacity: AudioPipe.pcmRingCapacityFrames
     )
     private let playoutReserve = AudioPipePlayoutReserve()
     private let realtimeDiagnostics = AudioPipeRealtimeDiagnostics()
     private var remoteOutputDrainWaiter: (() -> Void)?
+    private var remoteOutputDrainWaiterGeneration: UInt64 = 0
+    private var outputDrainTimeoutWorkItem: DispatchWorkItem?
     private let outputDrainSignal = DispatchSemaphore(value: 0)
     private let outputDrainMonitorQueue = DispatchQueue(
         label: "com.lost0rz.RemoteOrbit.audio-drain",
+        qos: .userInteractive
+    )
+    private let outputDrainTimeoutQueue = DispatchQueue(
+        label: "com.lost0rz.RemoteOrbit.audio-drain-timeout",
         qos: .userInteractive
     )
     private var outputDrainMonitorStarted = false
@@ -84,6 +99,7 @@ final class AudioPipe: NSObject {
         super.init()
 
         if !RuntimeEnvironment.isRunningTests {
+            registerHardwareDevicesListener()
             if let output = Self.findOutputDevice() {
                 startOutputDevice(output.id, name: output.name)
                 SystemAudioDeviceManager.applyPreferredInputSelection()
@@ -102,6 +118,13 @@ final class AudioPipe: NSObject {
                 self?.stopDiagnosticLifecycleForGate()
             }
         }
+    }
+
+    deinit {
+        unregisterHardwareDevicesListener()
+        halLifecycleLock.lock()
+        unregisterDeviceIsAliveListenerLocked()
+        halLifecycleLock.unlock()
     }
 
     // MARK: - public
@@ -291,10 +314,8 @@ final class AudioPipe: NSObject {
 
     func restartOutputDevice() {
         stop()
-        if let output = Self.findOutputDevice() {
-            startOutputDevice(output.id, name: output.name)
-            SystemAudioDeviceManager.applyPreferredInputSelection()
-        } else {
+        recoverOutputDeviceIfNeeded()
+        if !isOutputReady {
             print("[AUDIO] 补装后仍未发现语音输出设备")
         }
     }
@@ -304,10 +325,29 @@ final class AudioPipe: NSObject {
     /// the menu's “刷新设备列表” action recover a driver that appeared after
     /// launch without rebuilding the app or restarting CoreAudio again.
     func recoverOutputDeviceIfNeeded() {
-        guard !isOutputReady,
-              let output = Self.findOutputDevice() else { return }
-        startOutputDevice(output.id, name: output.name)
-        SystemAudioDeviceManager.applyPreferredInputSelection()
+        halLifecycleLock.lock()
+        stateLock.lock()
+        let alreadyReady = outputDeviceReady
+        stateLock.unlock()
+        guard !alreadyReady,
+              let output = Self.findOutputDevice() else {
+            halLifecycleLock.unlock()
+            return
+        }
+        startOutputDeviceLocked(output.id, name: output.name)
+        stateLock.lock()
+        let recovered = outputDeviceReady
+        let active = remoteActive
+        stateLock.unlock()
+        halLifecycleLock.unlock()
+
+        if recovered {
+            if active {
+                _ = SystemAudioDeviceManager.selectRemoteOrbitInputForVoice()
+            } else {
+                SystemAudioDeviceManager.applyPreferredInputSelection()
+            }
+        }
     }
 
     func beginRemoteCandidate(replacingExisting: Bool = false) {
@@ -361,16 +401,58 @@ final class AudioPipe: NSObject {
 
     /// Complete on the main queue after already queued output has rendered.
     /// The caller owns session identity validation for the completion.
-    func waitForOutputDrain(completion: @escaping () -> Void) {
+    func waitForOutputDrain(
+        timeout: TimeInterval = AudioPipe.defaultOutputDrainSafetyTimeout,
+        requiresReadyOutputDevice: Bool = !RuntimeEnvironment.isRunningTests,
+        completion: @escaping () -> Void
+    ) {
         stateLock.lock()
+        if requiresReadyOutputDevice && !outputDeviceReady {
+            remoteOutputDrainWaiterGeneration &+= 1
+            outputDrainTimeoutWorkItem?.cancel()
+            outputDrainTimeoutWorkItem = nil
+            remoteOutputDrainWaiter = nil
+            outputRing.reset()
+            playoutReserve.reset(at: P1A4MonotonicClock.nowNanoseconds())
+            lastResampleInputSample = nil
+            realtimeDiagnostics.setDrainWaiterRequested(false)
+            stateLock.unlock()
+
+            VoiceTimingLogger.recordQueueEmpty(
+                timestampNanoseconds: P1A4MonotonicClock.nowNanoseconds()
+            )
+            DispatchQueue.main.async(execute: completion)
+            return
+        }
+
         let queuedFrames = outputRing.queuedFrames
         let drained = Self.isOutputDrained(
             remoteActive: remoteActive,
             queuedFrames: queuedFrames
         )
+        var scheduledTimeoutWorkItem: DispatchWorkItem?
         if !drained {
+            remoteOutputDrainWaiterGeneration &+= 1
+            let generation = remoteOutputDrainWaiterGeneration
+            outputDrainTimeoutWorkItem?.cancel()
+            outputDrainTimeoutWorkItem = nil
             remoteOutputDrainWaiter = completion
             realtimeDiagnostics.setDrainWaiterRequested(true)
+            if timeout > 0 {
+                let work = DispatchWorkItem { [weak self] in
+                    self?.forceCompleteOutputDrain(
+                        expectedGeneration: generation,
+                        reason: "timeout"
+                    )
+                }
+                outputDrainTimeoutWorkItem = work
+                scheduledTimeoutWorkItem = work
+            }
+        } else {
+            remoteOutputDrainWaiterGeneration &+= 1
+            outputDrainTimeoutWorkItem?.cancel()
+            outputDrainTimeoutWorkItem = nil
+            remoteOutputDrainWaiter = nil
         }
         stateLock.unlock()
 
@@ -381,6 +463,12 @@ final class AudioPipe: NSObject {
             )
             DispatchQueue.main.async(execute: completion)
         } else {
+            if let scheduledTimeoutWorkItem {
+                outputDrainTimeoutQueue.asyncAfter(
+                    deadline: .now() + timeout,
+                    execute: scheduledTimeoutWorkItem
+                )
+            }
             startOutputDrainMonitorIfNeeded()
         }
     }
@@ -398,6 +486,10 @@ final class AudioPipe: NSObject {
                     )
                 }
             }
+            stateLock.unlock()
+            return
+        }
+        guard outputDeviceReady || RuntimeEnvironment.isRunningTests else {
             stateLock.unlock()
             return
         }
@@ -476,11 +568,12 @@ final class AudioPipe: NSObject {
 
     @discardableResult
     func setRemoteActive(_ active: Bool) -> Int {
-        var prebuffer: [Int16] = []
+        var prebufferCount = 0
         var alreadyPrepared = false
         stateLock.lock()
         remoteActive = active
         if active {
+            var prebuffer: [Int16] = []
             alreadyPrepared = inputPreparedForNextActivation
             inputPreparedForNextActivation = false
             // A new voice session must never inherit a previous session's
@@ -491,6 +584,9 @@ final class AudioPipe: NSObject {
                     realtimeDiagnostics.setRemoteActive(false)
                 },
                 clearPriorDrainWaiter: {
+                    remoteOutputDrainWaiterGeneration &+= 1
+                    outputDrainTimeoutWorkItem?.cancel()
+                    outputDrainTimeoutWorkItem = nil
                     remoteOutputDrainWaiter = nil
                     realtimeDiagnostics.setDrainWaiterRequested(false)
                 },
@@ -513,6 +609,31 @@ final class AudioPipe: NSObject {
                     }
                 }
             )
+            prebufferCount = prebuffer.count
+            // Flush and schedule any prebuffer while still holding stateLock so
+            // concurrent live feed() calls on bleQueue cannot interleave ahead of it.
+            if !prebuffer.isEmpty, (outputDeviceReady || RuntimeEnvironment.isRunningTests) {
+                feedFloatScratch.removeAll(keepingCapacity: true)
+                if feedFloatScratch.capacity < prebuffer.count {
+                    feedFloatScratch.reserveCapacity(prebuffer.count)
+                }
+                for sample in prebuffer {
+                    let amplified = Float(sample) / 32768.0 * Self.remoteGain
+                    feedFloatScratch.append(Float(tanh(Double(amplified))))
+                }
+                var previousSample = lastResampleInputSample
+                Self.resample(
+                    feedFloatScratch,
+                    from: 16_000,
+                    to: Self.outputSampleRate,
+                    previousSample: &previousSample,
+                    into: &resampledFloatScratch
+                )
+                lastResampleInputSample = previousSample
+                if !resampledFloatScratch.isEmpty {
+                    scheduleLocked(resampledSamples: resampledFloatScratch)
+                }
+            }
         } else {
             inputPreparedForNextActivation = false
             realtimeDiagnostics.setRemoteActive(false)
@@ -544,19 +665,11 @@ final class AudioPipe: NSObject {
             ? "[AUDIO] 输入切换 → 遥控器麦克风"
             : "[AUDIO] 输入切换 → 等待下一次遥控器语音输入")
 
-        if active, !prebuffer.isEmpty {
-            print("[AUDIO] 远程语音预缓冲已补入: \(prebuffer.count) samples")
-            let floatSamples = prebuffer.map { sample -> Float in
-                let amplified = Float(sample) / 32768.0 * Self.remoteGain
-                return Float(tanh(Double(amplified)))
-            }
-            schedule(
-                monoSamples: floatSamples,
-                sampleRate: 16_000
-            )
+        if active, prebufferCount > 0 {
+            print("[AUDIO] 远程语音预缓冲已补入: \(prebufferCount) samples")
         }
 
-        return prebuffer.count
+        return prebufferCount
     }
 
     /// Release the HAL callback before the process exits. BlackHole-derived
@@ -566,6 +679,8 @@ final class AudioPipe: NSObject {
         diagnosticsTimer?.invalidate()
         diagnosticsTimer = nil
 
+        halLifecycleLock.lock()
+        unregisterDeviceIsAliveListenerLocked()
         if let deviceID = outputDeviceID, let ioProcID = outputIOProcID {
             let stopStatus = AudioDeviceStop(deviceID, ioProcID)
             let destroyStatus = AudioDeviceDestroyIOProcID(deviceID, ioProcID)
@@ -584,8 +699,12 @@ final class AudioPipe: NSObject {
         outputRing.reset()
         realtimeDiagnostics.setRemoteActive(false)
         realtimeDiagnostics.setDrainWaiterRequested(false)
+        remoteOutputDrainWaiterGeneration &+= 1
+        outputDrainTimeoutWorkItem?.cancel()
+        outputDrainTimeoutWorkItem = nil
         remoteOutputDrainWaiter = nil
         stateLock.unlock()
+        halLifecycleLock.unlock()
         releaseReceiverReadinessHold()
         DiagnosticRuntimeHealthRegistry.shared.markOutputDevice(ready: false, identity: nil)
         endRemoteCandidate()
@@ -736,6 +855,13 @@ final class AudioPipe: NSObject {
     // MARK: - CoreAudio direct output
 
     private func startOutputDevice(_ deviceID: AudioDeviceID, name: String) {
+        halLifecycleLock.lock()
+        startOutputDeviceLocked(deviceID, name: name)
+        halLifecycleLock.unlock()
+    }
+
+    private func startOutputDeviceLocked(_ deviceID: AudioDeviceID, name: String) {
+        unregisterDeviceIsAliveListenerLocked()
         var ioProcID: AudioDeviceIOProcID?
         let createStatus = AudioDeviceCreateIOProcIDWithBlock(
             &ioProcID,
@@ -758,15 +884,15 @@ final class AudioPipe: NSObject {
             return
         }
 
-        stateLock.lock()
         outputDeviceID = deviceID
         outputIOProcID = ioProcID
         outputDeviceName = name
+        stateLock.lock()
         outputDeviceReady = true
         stateLock.unlock()
+        registerDeviceIsAliveListenerLocked(deviceID: deviceID)
         DiagnosticRuntimeHealthRegistry.shared.markOutputDevice(ready: true, identity: name)
         print("[AUDIO] \(name) IOProc 已启动: id=\(deviceID), 48000 Hz stereo")
-
     }
 
     func render(_ outputData: UnsafeMutablePointer<AudioBufferList>) {
@@ -1013,6 +1139,8 @@ final class AudioPipe: NSObject {
             return
         }
         remoteOutputDrainWaiter = nil
+        outputDrainTimeoutWorkItem?.cancel()
+        outputDrainTimeoutWorkItem = nil
         realtimeDiagnostics.setDrainWaiterRequested(false)
         stateLock.unlock()
 
@@ -1020,6 +1148,194 @@ final class AudioPipe: NSObject {
             timestampNanoseconds: P1A4MonotonicClock.nowNanoseconds()
         )
         DispatchQueue.main.async(execute: completion)
+    }
+
+    private func forceCompleteOutputDrain(
+        expectedGeneration: UInt64? = nil,
+        reason: String
+    ) {
+        stateLock.lock()
+        guard let completion = remoteOutputDrainWaiter else {
+            stateLock.unlock()
+            return
+        }
+        if let expectedGeneration,
+           expectedGeneration != remoteOutputDrainWaiterGeneration {
+            stateLock.unlock()
+            return
+        }
+        let droppedFrames = outputRing.queuedFrames
+        remoteOutputDrainWaiter = nil
+        outputDrainTimeoutWorkItem?.cancel()
+        outputDrainTimeoutWorkItem = nil
+        realtimeDiagnostics.setDrainWaiterRequested(false)
+        outputRing.reset()
+        playoutReserve.reset(at: P1A4MonotonicClock.nowNanoseconds())
+        lastResampleInputSample = nil
+        stateLock.unlock()
+
+        print(
+            "[AUDIO] output drain forced complete reason=\(reason) "
+                + "dropped_frames=\(droppedFrames)"
+        )
+        VoiceTimingLogger.recordQueueEmpty(
+            timestampNanoseconds: P1A4MonotonicClock.nowNanoseconds()
+        )
+        DispatchQueue.main.async(execute: completion)
+    }
+
+    private func registerHardwareDevicesListener() {
+        halLifecycleLock.lock()
+        defer { halLifecycleLock.unlock() }
+        guard hardwareDevicesListenerBlock == nil else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.handleCoreAudioDevicesChanged()
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            halListenerQueue,
+            block
+        )
+        if status == noErr {
+            hardwareDevicesListenerBlock = block
+        } else {
+            print("[AUDIO] ⚠️ 注册 CoreAudio 设备列表监听失败: OSStatus=\(status)")
+        }
+    }
+
+    private func unregisterHardwareDevicesListener() {
+        halLifecycleLock.lock()
+        let block = hardwareDevicesListenerBlock
+        hardwareDevicesListenerBlock = nil
+        halLifecycleLock.unlock()
+        guard let block else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            halListenerQueue,
+            block
+        )
+    }
+
+    private func registerDeviceIsAliveListenerLocked(deviceID: AudioDeviceID) {
+        unregisterDeviceIsAliveListenerLocked()
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.handleOutputDeviceAliveChanged(deviceID: deviceID)
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            deviceID,
+            &address,
+            halListenerQueue,
+            block
+        )
+        if status == noErr {
+            deviceIsAliveListenerDeviceID = deviceID
+            deviceIsAliveListenerBlock = block
+        } else {
+            print("[AUDIO] ⚠️ 注册输出设备存活监听失败: OSStatus=\(status)")
+        }
+    }
+
+    private func unregisterDeviceIsAliveListenerLocked() {
+        guard let deviceID = deviceIsAliveListenerDeviceID,
+              let block = deviceIsAliveListenerBlock else {
+            deviceIsAliveListenerDeviceID = nil
+            deviceIsAliveListenerBlock = nil
+            return
+        }
+        deviceIsAliveListenerDeviceID = nil
+        deviceIsAliveListenerBlock = nil
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectRemovePropertyListenerBlock(
+            deviceID,
+            &address,
+            halListenerQueue,
+            block
+        )
+    }
+
+    private func handleOutputDeviceAliveChanged(deviceID: AudioDeviceID) {
+        guard !Self.isDeviceAlive(deviceID) else { return }
+        halLifecycleLock.lock()
+        guard outputDeviceID == deviceID else {
+            halLifecycleLock.unlock()
+            return
+        }
+        markOutputDeviceDeadLocked(reason: "device_not_alive", destroyIOProc: true)
+        halLifecycleLock.unlock()
+        recoverOutputDeviceIfNeeded()
+    }
+
+    private func handleCoreAudioDevicesChanged() {
+        halLifecycleLock.lock()
+        if let currentID = outputDeviceID {
+            let alive = Self.isDeviceAlive(currentID)
+            let matchesCurrent = Self.findOutputDevice()?.id == currentID
+            if !alive || !matchesCurrent {
+                markOutputDeviceDeadLocked(reason: "coreaudio_devices_changed", destroyIOProc: true)
+            }
+        }
+        halLifecycleLock.unlock()
+        recoverOutputDeviceIfNeeded()
+    }
+
+    private func markOutputDeviceDeadLocked(reason: String, destroyIOProc: Bool) {
+        unregisterDeviceIsAliveListenerLocked()
+        if destroyIOProc, let deviceID = outputDeviceID, let ioProcID = outputIOProcID {
+            _ = AudioDeviceStop(deviceID, ioProcID)
+            _ = AudioDeviceDestroyIOProcID(deviceID, ioProcID)
+        }
+        outputIOProcID = nil
+        outputDeviceID = nil
+        outputDeviceName = nil
+        stateLock.lock()
+        outputDeviceReady = false
+        inputPreparedForNextActivation = false
+        lastResampleInputSample = nil
+        realtimeDiagnostics.setRemoteActive(false)
+        stateLock.unlock()
+        releaseReceiverReadinessHold()
+        DiagnosticRuntimeHealthRegistry.shared.markOutputDevice(ready: false, identity: nil)
+        forceCompleteOutputDrain(reason: reason)
+    }
+
+    private static func isDeviceAlive(_ deviceID: AudioDeviceID) -> Bool {
+        var alive: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            deviceID,
+            &address,
+            0,
+            nil,
+            &size,
+            &alive
+        )
+        return status == noErr && alive != 0
     }
 
     private func appendLongTermObservationLocked(_ point: LongTermObservationPoint) {
