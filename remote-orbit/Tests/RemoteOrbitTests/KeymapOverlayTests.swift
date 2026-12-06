@@ -24,44 +24,28 @@ final class KeymapOverlayTests: XCTestCase {
         }
     }
 
-    func testActionHUDNativeLayoutCentersTitleAndStateForEveryPhase() throws {
+    func testActionHUDNeverCreatesWindowsForAnyPhase() {
         let hud = RemoteActionHUD()
         let states: [RemoteActionHUDState] = [.pending, .voiceStarting, .voiceAudioReady,
                                              .recording, .ending, .queued, .success, .failure]
-        func descendant(_ root: NSView, _ id: String) -> NSView? {
-            if root.identifier?.rawValue == id { return root }
-            return root.subviews.lazy.compactMap { descendant($0, id) }.first
-        }
-        for state in states {
-            for action in ["语音", "遥控器语音输入 · 较长的动作名称",
-                           String(repeating: "超长动作名称", count: 20)] {
-                let content = hud.makeContent(button: .microphone, gesture: "长按", action: action, state: state)
-                content.layoutSubtreeIfNeeded()
-                let row = try XCTUnwrap(descendant(content, "hud-title-row"))
-                let detail = try XCTUnwrap(descendant(content, "hud-detail") as? NSTextField)
-                let title = try XCTUnwrap(descendant(content, "hud-title") as? NSTextField)
-                let column = try XCTUnwrap(descendant(content, "hud-content"))
-                let rowRect = row.convert(row.bounds, to: content)
-                let detailRect = detail.convert(detail.bounds, to: content)
-                let columnRect = column.convert(column.bounds, to: content)
-                XCTAssertEqual(rowRect.midX, content.bounds.midX, accuracy: 1)
-                XCTAssertEqual(detailRect.midX, content.bounds.midX, accuracy: 1)
-                XCTAssertEqual(columnRect.midY, content.bounds.midY, accuracy: 1)
-                XCTAssertFalse(rowRect.intersects(detailRect))
-                XCTAssertTrue(content.bounds.contains(columnRect))
-                XCTAssertGreaterThan(rowRect.width, 0)
-                XCTAssertGreaterThan(detailRect.height, 0)
-                XCTAssertEqual(title.alignment, .center)
-                XCTAssertEqual(detail.alignment, .center)
-                XCTAssertEqual(title.font?.pointSize, 18)
-                XCTAssertEqual(detail.font?.pointSize, 16)
-                XCTAssertTrue(detail.stringValue.hasSuffix(state.title))
-                XCTAssertEqual(detail.lineBreakMode, .byTruncatingMiddle)
-                XCTAssertLessThanOrEqual(detailRect.width, content.bounds.width - 32 + 1)
-                XCTAssertGreaterThanOrEqual(detailRect.minX, content.bounds.minX + 15)
-                XCTAssertLessThanOrEqual(detailRect.maxX, content.bounds.maxX - 15)
+        let app = NSApplication.shared
+        let before = Set(app.windows.map { ObjectIdentifier($0) })
+        let visibleBefore = Set(app.windows.filter { $0.isVisible }.map { ObjectIdentifier($0) })
+        for button in RemoteButton.allCases {
+            for state in states {
+                for keepsVisible in [false, true] {
+                    hud.show(button: button, gesture: "长按", action: "测试",
+                             state: state, keepsVisible: keepsVisible)
+                    XCTAssertEqual(Set(app.windows.map { ObjectIdentifier($0) }), before)
+                    XCTAssertEqual(Set(app.windows.filter { $0.isVisible }.map { ObjectIdentifier($0) }),
+                                   visibleBefore)
+                    hud.dismiss()
+                }
             }
         }
+        XCTAssertEqual(Set(app.windows.map { ObjectIdentifier($0) }), before)
+        XCTAssertEqual(Set(app.windows.filter { $0.isVisible }.map { ObjectIdentifier($0) }),
+                       visibleBefore)
     }
 
     func testLongOnlyVoicePressKeepsThe300MillisecondThreshold() {
