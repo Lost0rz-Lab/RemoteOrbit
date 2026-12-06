@@ -6637,6 +6637,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.keymapMayAcquireKeyboardFocus == true
         }, runtimeStatuses: { [weak self] in self?.keymapRuntimeStatuses() ?? [] },
         onRecordingChanged: { [weak self] enabled in self?.ble.setRecordingEnabled(enabled) },
+        onActionHUDChanged: { [weak self] enabled in
+            if !enabled {
+                self?.actionHUD.dismiss()
+            }
+        },
         onAudioChanged: { [weak self] in self?.refreshAudioDeviceMenus(); self?.updateStatus() })
     }
 

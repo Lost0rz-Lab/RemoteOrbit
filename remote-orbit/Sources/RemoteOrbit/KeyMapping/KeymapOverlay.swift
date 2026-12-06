@@ -362,6 +362,7 @@ final class KeymapOverlaySession: ObservableObject {
     @Published var settingsModalActive = false
     @Published var settingsOperationActive = false
     var onRecordingChanged: (Bool) -> Void = { _ in }
+    var onActionHUDChanged: (Bool) -> Void = { _ in }
     var onAudioChanged: () -> Void = {}
     var runtimeStatuses: () -> [KeymapRuntimeStatus] = { [] }
     var saveVoiceDraftForNavigation: (() -> Void)?
@@ -782,11 +783,13 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
     func show(store: MappingStore, permitsKeyboardFocus: @escaping () -> Bool = { true },
               runtimeStatuses: @escaping () -> [KeymapRuntimeStatus] = { [] },
               onRecordingChanged: @escaping (Bool) -> Void = { _ in },
+              onActionHUDChanged: @escaping (Bool) -> Void = { _ in },
               onAudioChanged: @escaping () -> Void = {}) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
                 self?.show(store: store, permitsKeyboardFocus: permitsKeyboardFocus,
                            runtimeStatuses: runtimeStatuses, onRecordingChanged: onRecordingChanged,
+                           onActionHUDChanged: onActionHUDChanged,
                            onAudioChanged: onAudioChanged)
             }
             return
@@ -809,6 +812,7 @@ final class KeymapOverlayController: NSObject, NSWindowDelegate {
         let session = KeymapOverlaySession(store: store, route: route)
         session.runtimeStatuses = runtimeStatuses
         session.onRecordingChanged = onRecordingChanged
+        session.onActionHUDChanged = onActionHUDChanged
         session.onAudioChanged = onAudioChanged
         session.onClose = { [weak self] in self?.close() }
         panel.permitsKeyboardFocus = permitsKeyboardFocus

@@ -64,6 +64,79 @@ final class KeymapOverlayTests: XCTestCase {
         }
     }
 
+    func testActionHUDUsesNonBlurredTranslucentSurfaceWithoutWindowShadow() throws {
+        let hud = RemoteActionHUD()
+        let content = hud.makeContent(button: .microphone, gesture: "长按", action: "遥控器语音输入", state: .recording)
+
+        func containsVisualEffectView(_ root: NSView) -> Bool {
+            if root is NSVisualEffectView { return true }
+            return root.subviews.contains(where: containsVisualEffectView)
+        }
+        func descendant(_ root: NSView, _ id: String) -> NSView? {
+            if root.identifier?.rawValue == id { return root }
+            return root.subviews.lazy.compactMap { descendant($0, id) }.first
+        }
+
+        XCTAssertFalse(containsVisualEffectView(content))
+        let layer = try XCTUnwrap(content.layer)
+        let backgroundColor = try XCTUnwrap(layer.backgroundColor)
+        XCTAssertEqual(backgroundColor.alpha, RemoteActionHUD.backgroundAlpha, accuracy: 0.01)
+        XCTAssertEqual(layer.cornerRadius, 16)
+        XCTAssertTrue(layer.masksToBounds)
+        XCTAssertEqual(layer.borderWidth, 1)
+
+        let title = try XCTUnwrap(descendant(content, "hud-title") as? NSTextField)
+        let detail = try XCTUnwrap(descendant(content, "hud-detail") as? NSTextField)
+        XCTAssertNotNil(title.shadow)
+        XCTAssertNotNil(detail.shadow)
+
+        let panel = hud.makePanel()
+        XCTAssertFalse(panel.isOpaque)
+        XCTAssertEqual(panel.backgroundColor, .clear)
+        XCTAssertFalse(panel.hasShadow)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+    }
+
+    func testActionHUDEnabledPreferenceDefaultsTrueAndPersists() throws {
+        let suite = "RemoteOrbitActionHUDPref.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertTrue(AppStorage.readActionHUDEnabled(from: defaults))
+        AppStorage.writeActionHUDEnabled(false, to: defaults)
+        XCTAssertFalse(AppStorage.readActionHUDEnabled(from: defaults))
+        AppStorage.writeActionHUDEnabled(true, to: defaults)
+        XCTAssertTrue(AppStorage.readActionHUDEnabled(from: defaults))
+    }
+
+    func testActionHUDToggleSuppressesAllButtonAndVoiceHints() {
+        var enabled = false
+        var presentedCount = 0
+        let hud = RemoteActionHUD(
+            isEnabled: { enabled },
+            presentPanel: { _ in presentedCount += 1 }
+        )
+
+        for voiceState in [RemoteActionHUDState.voiceStarting, .voiceAudioReady, .recording, .ending] {
+            hud.show(button: .microphone, gesture: "长按", action: "遥控器语音输入", state: voiceState, keepsVisible: true)
+        }
+        for button in [RemoteButton.ok, .up, .volumeUp, .tv] {
+            for state in [RemoteActionHUDState.pending, .queued, .success, .failure] {
+                hud.show(button: button, gesture: "单击", action: "测试动作", state: state)
+            }
+        }
+        XCTAssertEqual(presentedCount, 0)
+
+        enabled = true
+        hud.show(button: .ok, gesture: "单击", action: "Return", state: .success)
+        XCTAssertEqual(presentedCount, 1)
+
+        enabled = false
+        hud.show(button: .microphone, gesture: "长按", action: "遥控器语音输入", state: .recording, keepsVisible: true)
+        XCTAssertEqual(presentedCount, 1)
+    }
+
     func testLongOnlyVoicePressKeepsThe300MillisecondThreshold() {
         XCTAssertEqual(VoicePressCoordinator.holdActivationThreshold, 0.30)
     }

@@ -41,6 +41,7 @@ struct UnifiedSettingsView: View {
     @ObservedObject var session: KeymapOverlaySession
     @State private var launchAtLoginEnabled = LaunchAtLogin.isEnabled
     @State private var launchAtLoginError: String?
+    @State private var actionHUDEnabled = AppStorage.actionHUDEnabled
     @State private var loggingEnabled = Log.isEnabled
     @State private var recordingEnabled = AppStorage.recordingEnabled
     @State private var isRepairingInstallation = false
@@ -377,6 +378,7 @@ struct UnifiedSettingsView: View {
 
     private func refreshLiveState() {
         launchAtLoginEnabled = LaunchAtLogin.isEnabled
+        actionHUDEnabled = AppStorage.actionHUDEnabled
         loggingEnabled = Log.isEnabled
         recordingEnabled = AppStorage.recordingEnabled
         installationRefreshID = UUID()
@@ -398,6 +400,16 @@ struct UnifiedSettingsView: View {
                                 launchAtLoginError = error.localizedDescription
                                 print("[SETTINGS] 登录启动设置失败: \(error.localizedDescription)")
                             }
+                        }
+                    ))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Toggle("显示按键提示", isOn: Binding(
+                        get: { actionHUDEnabled },
+                        set: { value in
+                            AppStorage.actionHUDEnabled = value
+                            actionHUDEnabled = AppStorage.actionHUDEnabled
+                            session.onActionHUDChanged(actionHUDEnabled)
                         }
                     ))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -451,6 +463,10 @@ struct UnifiedSettingsView: View {
                     .font(.system(size: 14))
                     .foregroundStyle(.orange)
                 }
+
+                Text("关闭“显示按键提示”后，按下遥控器任意按键（含语音键）都不会弹出悬浮提示。")
+                    .font(.system(size: 14))
+                    .foregroundStyle(KeymapConsolePalette.secondary)
 
                 Text("调试录音会保存遥控器语音的 WAV 与原始数据。")
                     .font(.system(size: 14))

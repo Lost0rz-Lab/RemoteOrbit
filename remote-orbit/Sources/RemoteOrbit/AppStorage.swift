@@ -3,6 +3,7 @@ import Foundation
 enum AppStorage {
     static let loggingEnabledKey = "RemoteOrbit.loggingEnabled"
     static let recordingEnabledKey = "RemoteOrbit.recordingEnabled"
+    static let actionHUDEnabledKey = "RemoteOrbit.actionHUDEnabled"
     /// Legacy preference retained as the compatibility alias for the
     /// momentary remote-microphone trigger.
     static let voiceTriggerKeyKey = "RemoteOrbit.voiceTriggerKey"
@@ -43,6 +44,7 @@ enum AppStorage {
         UserDefaults.standard.register(defaults: [
             loggingEnabledKey: false,
             recordingEnabledKey: false,
+            actionHUDEnabledKey: true,
             voiceTriggerKeyKey: VoiceTriggerKey.defaultValue.rawValue,
             VoiceInputProfileStore.selectedProfileIDKey:
                 VoiceInputProfile.defaultProfile.id,
@@ -71,6 +73,22 @@ enum AppStorage {
     static var recordingEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: recordingEnabledKey) }
         set { UserDefaults.standard.set(newValue, forKey: recordingEnabledKey) }
+    }
+
+    static var actionHUDEnabled: Bool {
+        get { readActionHUDEnabled(from: UserDefaults.standard) }
+        set { writeActionHUDEnabled(newValue, to: UserDefaults.standard) }
+    }
+
+    static func readActionHUDEnabled(from defaults: UserDefaults) -> Bool {
+        guard defaults.object(forKey: actionHUDEnabledKey) != nil else {
+            return true
+        }
+        return defaults.bool(forKey: actionHUDEnabledKey)
+    }
+
+    static func writeActionHUDEnabled(_ enabled: Bool, to defaults: UserDefaults) {
+        defaults.set(enabled, forKey: actionHUDEnabledKey)
     }
 
     static var voiceTriggerKey: VoiceTriggerKey {
