@@ -259,6 +259,7 @@ private struct VoiceShortcutRecorderSheet: View {
         .frame(width: inlineSessionID == nil ? 500 : nil)
         .onAppear { startMonitoring() }
         .onDisappear { stopMonitoring() }
+        .onExitCommand { requestCancel() }
     }
 
     private func startMonitoring() {

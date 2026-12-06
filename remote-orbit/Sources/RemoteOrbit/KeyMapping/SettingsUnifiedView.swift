@@ -47,8 +47,12 @@ struct UnifiedSettingsView: View {
     @State private var isRepairingInstallation = false
     @State private var isInstallingVirtualHID = false
     @State private var installationMessage: String?
-    @State private var installationRefreshID = UUID()
-    @State private var storageRefreshID = UUID()
+    @State private var logsSizeText = "计算中…"
+    @State private var recordingsSizeText = "计算中…"
+    @State private var installationSnapshot = InstallationStatusSnapshot.loading
+    @State private var diagnosticsRefreshGeneration = 0
+    @State private var audioRefreshGeneration = 0
+    @State private var appsRefreshGeneration = 0
     @State private var configurationMessage: String?
     @State private var isExportingDiagnostics = false
     @State private var diagnosticExportMessage: String?
@@ -153,20 +157,14 @@ struct UnifiedSettingsView: View {
         }
         .shadow(color: .black.opacity(0.5), radius: 20)
         .onAppear {
-            refreshLiveState(); refreshAudio()
-            let directories = [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"),
-                               FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
-            applicationChoices = Array(Dictionary(directories.flatMap {
-                SettingsApplicationCatalog.installedApplicationsChoices(applicationsDirectoryURL: $0)
-            }.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first }).values)
+            refreshLiveState()
+            refreshAudio()
+            refreshInstalledApplications()
             selectedAppID = session.scope.bundleID ?? session.route.bundleIdentifier ?? ""
         }
         .onChange(of: confirmation != nil) { session.settingsModalActive = $0 }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if !operationActive { refreshLiveState(); refreshAudio() }
-        }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-            if !operationActive && !session.settingsModalActive { refreshAudio() }
         }
         .alert(item: $confirmation) { action in
             Alert(title: Text(action.title), message: Text("此操作将改变本机数据。"),
@@ -196,7 +194,7 @@ struct UnifiedSettingsView: View {
         storageMessage = failures.isEmpty
             ? "清理完成；正在运行的日志可能重新生成。"
             : "部分清理失败：" + failures.joined(separator: "；")
-        storageRefreshID = UUID()
+        refreshDiagnosticsAndStorage()
     }
 
     private func mutateMappings(_ operation: () throws -> Void) {
@@ -209,11 +207,57 @@ struct UnifiedSettingsView: View {
         }
     }
 
+    private func refreshInstalledApplications() {
+        let generation = appsRefreshGeneration + 1
+        appsRefreshGeneration = generation
+        DispatchQueue.global(qos: .utility).async {
+            let directories = [
+                URL(fileURLWithPath: "/Applications"),
+                URL(fileURLWithPath: "/System/Applications"),
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+            ]
+            let choices = Array(Dictionary(directories.flatMap {
+                SettingsApplicationCatalog.installedApplicationsChoices(applicationsDirectoryURL: $0)
+            }.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first }).values)
+            DispatchQueue.main.async {
+                guard appsRefreshGeneration == generation else { return }
+                applicationChoices = choices
+            }
+        }
+    }
+
     private func refreshAudio() {
-        inputDevices = SystemAudioDeviceManager.inputDevices()
-        outputDevices = SystemAudioDeviceManager.outputDevices()
-        inputSelection = SystemAudioDeviceManager.defaultInputDevice?.stableIdentifier ?? ""
-        outputSelection = SystemAudioDeviceManager.defaultOutputDevice?.stableIdentifier ?? ""
+        let generation = audioRefreshGeneration + 1
+        audioRefreshGeneration = generation
+        DispatchQueue.global(qos: .utility).async {
+            let inputs = SystemAudioDeviceManager.inputDevices()
+            let outputs = SystemAudioDeviceManager.outputDevices()
+            let selectedInput = SystemAudioDeviceManager.defaultInputDevice?.stableIdentifier ?? ""
+            let selectedOutput = SystemAudioDeviceManager.defaultOutputDevice?.stableIdentifier ?? ""
+            DispatchQueue.main.async {
+                guard audioRefreshGeneration == generation else { return }
+                inputDevices = inputs
+                outputDevices = outputs
+                inputSelection = selectedInput
+                outputSelection = selectedOutput
+            }
+        }
+    }
+
+    private func refreshDiagnosticsAndStorage() {
+        let generation = diagnosticsRefreshGeneration + 1
+        diagnosticsRefreshGeneration = generation
+        DispatchQueue.global(qos: .utility).async {
+            let logsSize = AppStorage.formattedSize(AppStorage.logsTotalByteSizeWithoutFlush())
+            let recordingsSize = AppStorage.formattedSize(AppStorage.byteSize(of: AppStorage.recordingsDirectory))
+            let snapshot = InstallationStatusSnapshot.capture()
+            DispatchQueue.main.async {
+                guard diagnosticsRefreshGeneration == generation else { return }
+                logsSizeText = logsSize
+                recordingsSizeText = recordingsSize
+                installationSnapshot = snapshot
+            }
+        }
     }
 
     private var audioCard: some View {
@@ -221,6 +265,7 @@ struct UnifiedSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("输入设备", selection: Binding(get: { inputSelection }, set: { id in
                     let ok = SystemAudioDeviceManager.selectInput(identifier: id)
+                    if ok { inputSelection = id }
                     session.onAudioChanged()
                     refreshAudio()
                     audioMessage = ok ? "输入设备已切换" : "输入设备切换失败"
@@ -232,6 +277,7 @@ struct UnifiedSettingsView: View {
                 }
                 Picker("输出设备", selection: Binding(get: { outputSelection }, set: { id in
                     let ok = SystemAudioDeviceManager.selectOutput(identifier: id)
+                    if ok { outputSelection = id }
                     session.onAudioChanged()
                     refreshAudio()
                     audioMessage = ok ? "输出设备已切换" : "输出设备切换失败"
@@ -381,8 +427,7 @@ struct UnifiedSettingsView: View {
         actionHUDEnabled = AppStorage.actionHUDEnabled
         loggingEnabled = Log.isEnabled
         recordingEnabled = AppStorage.recordingEnabled
-        installationRefreshID = UUID()
-        storageRefreshID = UUID()
+        refreshDiagnosticsAndStorage()
     }
     private var preferencesCard: some View {
         workspaceCard(title: "通用偏好", symbolName: "gearshape") {
@@ -422,7 +467,7 @@ struct UnifiedSettingsView: View {
                             if loggingEnabled {
                                 print("[APP] 日志已由用户开启")
                             }
-                            storageRefreshID = UUID()
+                            refreshDiagnosticsAndStorage()
                         }
                     ))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -433,7 +478,7 @@ struct UnifiedSettingsView: View {
                             AppStorage.recordingEnabled = value
                             recordingEnabled = AppStorage.recordingEnabled
                             session.onRecordingChanged(recordingEnabled)
-                            storageRefreshID = UUID()
+                            refreshDiagnosticsAndStorage()
                         }
                     ))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -483,7 +528,7 @@ struct UnifiedSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 diagnosticCard(
                     title: "运行日志与诊断记录",
-                    detail: AppStorage.formattedSize(AppStorage.logsTotalByteSize()),
+                    detail: logsSizeText,
                     symbolName: "doc.text.magnifyingglass",
                     openAction: {
                         AppStorage.ensureDirectory(AppStorage.logsDirectory)
@@ -495,9 +540,7 @@ struct UnifiedSettingsView: View {
                 )
                 diagnosticCard(
                     title: "调试录音",
-                    detail: AppStorage.formattedSize(
-                        AppStorage.byteSize(of: AppStorage.recordingsDirectory)
-                    ),
+                    detail: recordingsSizeText,
                     symbolName: "waveform",
                     openAction: {
                         AppStorage.ensureDirectory(AppStorage.recordingsDirectory)
@@ -508,7 +551,6 @@ struct UnifiedSettingsView: View {
                     }
                 )
             }
-            .id(storageRefreshID)
             if let storageMessage {
                 Label(storageMessage, systemImage: storageClearFailed ? "exclamationmark.triangle" : "checkmark.circle")
                     .font(.system(size: 14))
@@ -526,9 +568,11 @@ struct UnifiedSettingsView: View {
                             exportDiagnosticBundle()
                         } label: {
                             if isExportingDiagnostics {
-                                ProgressView()
-                                    .controlSize(.regular)
-                                Text("正在导出…")
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.regular)
+                                    Text("正在导出…")
+                                }
                             } else {
                                 Label("导出诊断包…", systemImage: "square.and.arrow.up")
                             }
@@ -566,30 +610,32 @@ struct UnifiedSettingsView: View {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         session.settingsModalActive = true
-        defer { session.settingsModalActive = false }
-        guard panel.runModal() == .OK, let outputDirectory = panel.url else { return }
+        session.presentFilePanel(panel) { response in
+            session.settingsModalActive = false
+            guard response == .OK, let outputDirectory = panel.url else { return }
+            guard beginOperation() else { return }
 
-        isExportingDiagnostics = true
-        session.settingsOperationActive = true
-        diagnosticExportMessage = nil
-        exportedArchiveURL = nil
+            isExportingDiagnostics = true
+            diagnosticExportMessage = nil
+            exportedArchiveURL = nil
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let archiveURL = try DiagnosticExporter().export(
-                    options: DiagnosticExportOptions(outputDirectory: outputDirectory)
-                )
-                DispatchQueue.main.async {
-                    isExportingDiagnostics = false
-                    endOperation()
-                    exportedArchiveURL = archiveURL
-                    diagnosticExportMessage = "诊断包已导出：\(archiveURL.lastPathComponent)"
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    isExportingDiagnostics = false
-                    endOperation()
-                    diagnosticExportMessage = "导出诊断包失败：\(error.localizedDescription)"
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let archiveURL = try DiagnosticExporter().export(
+                        options: DiagnosticExportOptions(outputDirectory: outputDirectory)
+                    )
+                    DispatchQueue.main.async {
+                        isExportingDiagnostics = false
+                        endOperation()
+                        exportedArchiveURL = archiveURL
+                        diagnosticExportMessage = "诊断包已导出：\(archiveURL.lastPathComponent)"
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        isExportingDiagnostics = false
+                        endOperation()
+                        diagnosticExportMessage = "导出诊断包失败：\(error.localizedDescription)"
+                    }
                 }
             }
         }
@@ -627,38 +673,44 @@ struct UnifiedSettingsView: View {
     }
 
     private func exportMappingConfiguration() {
+        guard !operationActive, !session.settingsModalActive else { return }
         let panel = NSSavePanel()
         panel.title = "导出 Remote Orbit 按键配置"
         panel.nameFieldStringValue = "RemoteOrbit-mapping.json"
         panel.allowedContentTypes = [.json]
         session.settingsModalActive = true
-        defer { session.settingsModalActive = false }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        session.presentFilePanel(panel) { response in
+            session.settingsModalActive = false
+            guard response == .OK, let url = panel.url else { return }
 
-        do {
-            try store.exportCurrentConfiguration(to: url)
-            configurationMessage = "配置已导出：\(url.lastPathComponent)"
-        } catch {
-            configurationMessage = "导出失败：\(error.localizedDescription)"
+            do {
+                try store.exportCurrentConfiguration(to: url)
+                configurationMessage = "配置已导出：\(url.lastPathComponent)"
+            } catch {
+                configurationMessage = "导出失败：\(error.localizedDescription)"
+            }
         }
     }
 
     private func importMappingConfiguration() {
+        guard !operationActive, !session.settingsModalActive else { return }
         let panel = NSOpenPanel()
         panel.title = "导入 Remote Orbit 按键配置"
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         session.settingsModalActive = true
-        defer { session.settingsModalActive = false }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        session.presentFilePanel(panel) { response in
+            session.settingsModalActive = false
+            guard response == .OK, let url = panel.url else { return }
 
-        do {
-            try store.importConfiguration(from: url)
-            session.refreshMappingScope()
-            configurationMessage = "配置已导入：\(url.lastPathComponent)"
-        } catch {
-            configurationMessage = "导入失败：\(error.localizedDescription)"
+            do {
+                try store.importConfiguration(from: url)
+                session.refreshMappingScope()
+                configurationMessage = "配置已导入：\(url.lastPathComponent)"
+            } catch {
+                configurationMessage = "导入失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -685,8 +737,9 @@ struct UnifiedSettingsView: View {
     }
 
     private var installationCard: some View {
+        let snapshot = installationSnapshot
         let appDisplay: (String, Color) = {
-            switch InstallationDiagnostics.appInstallLocationStatus {
+            switch snapshot.appInstallLocationStatus {
             case .installedInApplications:
                 return ("已安装（/Applications）", .green)
             case let .runningOutsideApplications(path):
@@ -696,15 +749,15 @@ struct UnifiedSettingsView: View {
             }
         }()
         let driverStatus: (String, Color) = {
-            if let deviceName = InstallationDiagnostics.audioDeviceName {
+            if let deviceName = snapshot.audioDeviceName {
                 return ("已安装 · \(deviceName)", .green)
             }
-            if InstallationDiagnostics.audioDriverInstalled {
+            if snapshot.audioDriverInstalled {
                 return ("驱动已安装，设备未加载", .orange)
             }
             return ("未检测到", .red)
         }()
-        let virtualHIDState = InstallationDiagnostics.virtualHIDStatus
+        let virtualHIDState = snapshot.virtualHIDStatus
         let virtualHIDDisplay: (String, Color) = {
             switch virtualHIDState {
             case .ready:
@@ -739,18 +792,18 @@ struct UnifiedSettingsView: View {
                 )
                 installationStatusRow(
                     label: "输入监控",
-                    value: HIDMonitor.isInputMonitoringGranted ? "已授权" : "需要授权",
-                    color: HIDMonitor.isInputMonitoringGranted ? .green : .orange
+                    value: snapshot.inputMonitoringGranted ? "已授权" : "需要授权",
+                    color: snapshot.inputMonitoringGranted ? .green : .orange
                 )
                 installationStatusRow(
                     label: "辅助功能",
-                    value: KeyInjector.isAccessibilityTrusted ? "已授权" : "需要授权",
-                    color: KeyInjector.isAccessibilityTrusted ? .green : .orange
+                    value: snapshot.accessibilityTrusted ? "已授权" : "需要授权",
+                    color: snapshot.accessibilityTrusted ? .green : .orange
                 )
-                if SecureEventInputDiagnostics.isSecureEventInputEnabled {
+                if snapshot.secureEventInputEnabled {
                     installationStatusRow(
                         label: "系统安全输入",
-                        value: "\(SecureEventInputDiagnostics.secureInputOwnerSummary ?? "已开启") · 已切换 BLE 语音旁路，普通遥控器改键暂时受系统限制",
+                        value: "\(snapshot.secureInputOwnerSummary ?? "已开启") · 已切换 BLE 语音旁路，普通遥控器改键暂时受系统限制",
                         color: .orange
                     )
                 }
@@ -762,9 +815,11 @@ struct UnifiedSettingsView: View {
                         beginInstallationRepair()
                     } label: {
                         if isRepairingInstallation {
-                            ProgressView()
-                                .controlSize(.regular)
-                            Text("正在补装…")
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.regular)
+                                Text("正在补装…")
+                            }
                         } else {
                             Label("重新安装音频组件", systemImage: "arrow.clockwise.circle")
                         }
@@ -773,18 +828,20 @@ struct UnifiedSettingsView: View {
                     .controlSize(.regular)
                     .disabled(
                         isRepairingInstallation ||
-                            !InstallationDiagnostics.bundledAudioDriverAvailable
+                            !snapshot.bundledAudioDriverAvailable
                     )
 
                     if virtualHIDState == .helperUpdateRequired,
-                       InstallationDiagnostics.bundledHIDHelperDaemonURL != nil {
+                       snapshot.bundledHIDHelperDaemonURL != nil {
                         Button {
                             beginVirtualHIDHelperUpdate()
                         } label: {
                             if isInstallingVirtualHID {
-                                ProgressView()
-                                    .controlSize(.regular)
-                                Text("正在更新守护服务…")
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.regular)
+                                    Text("正在更新守护服务…")
+                                }
                             } else {
                                 Label("更新虚拟键盘守护服务", systemImage: "arrow.triangle.2.circlepath.circle")
                             }
@@ -792,14 +849,16 @@ struct UnifiedSettingsView: View {
                         .buttonStyle(KeymapConsoleButtonStyle())
                         .controlSize(.regular)
                         .disabled(isInstallingVirtualHID || isRepairingInstallation)
-                    } else if virtualHIDState != .ready, InstallationDiagnostics.bundledVirtualHIDAvailable {
+                    } else if virtualHIDState != .ready, snapshot.bundledVirtualHIDAvailable {
                         Button {
                             beginVirtualHIDInstallation()
                         } label: {
                             if isInstallingVirtualHID {
-                                ProgressView()
-                                    .controlSize(.regular)
-                                Text("正在安装虚拟键盘…")
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.regular)
+                                    Text("正在安装虚拟键盘…")
+                                }
                             } else {
                                 Label(
                                     virtualHIDState == .notInstalled ? "安装并启用虚拟键盘驱动" : "修复虚拟键盘服务",
@@ -812,7 +871,7 @@ struct UnifiedSettingsView: View {
                         .disabled(isInstallingVirtualHID || isRepairingInstallation)
                     }
 
-                    if virtualHIDState == .awaitingDriverApproval, InstallationDiagnostics.karabinerManagerInstalled {
+                    if virtualHIDState == .awaitingDriverApproval, snapshot.karabinerManagerInstalled {
                         Button {
                             guard beginOperation() else { return }
                             isInstallingVirtualHID = true
@@ -831,7 +890,7 @@ struct UnifiedSettingsView: View {
                         }
                         refreshLiveState()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            installationRefreshID = UUID()
+                            refreshDiagnosticsAndStorage()
                         }
                     } label: { Label("重新检测", systemImage: "arrow.clockwise") }
                     .buttonStyle(KeymapConsoleButtonStyle())
@@ -849,7 +908,7 @@ struct UnifiedSettingsView: View {
                     .buttonStyle(KeymapConsoleButtonStyle())
                     .controlSize(.regular)
 
-                    if !InstallationDiagnostics.bundledAudioDriverAvailable {
+                    if !snapshot.bundledAudioDriverAvailable {
                         Text("当前安装包未附带可补装的音频组件")
                             .font(.system(size: 14))
                             .foregroundStyle(.orange)
@@ -868,7 +927,6 @@ struct UnifiedSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .id(installationRefreshID)
     }
 
     private func installationStatusRow(
@@ -924,7 +982,7 @@ struct UnifiedSettingsView: View {
             // moment to publish the device before probing and reopening HAL.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 AudioPipe.shared.restartOutputDevice()
-                installationRefreshID = UUID()
+                refreshDiagnosticsAndStorage()
                 isRepairingInstallation = false
                 endOperation()
             }
@@ -958,14 +1016,14 @@ struct UnifiedSettingsView: View {
         case let .failure(error):
             installationMessage = error.localizedDescription
         }
-        installationRefreshID = UUID()
+        refreshDiagnosticsAndStorage()
         for delay in [0.6, 1.2] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if !RuntimeEnvironment.isRunningTests {
                     VoiceShortcutHIDUnixSocketProvider.shared.refreshStatusNow()
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    installationRefreshID = UUID()
+                    refreshDiagnosticsAndStorage()
                     if delay == 1.2 {
                         isInstallingVirtualHID = false
                         endOperation()
@@ -1015,17 +1073,17 @@ struct UnifiedSettingsView: View {
             HStack {
                 Text("滚屏速度")
                     .font(.system(size: 14))
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(KeymapConsolePalette.secondary)
                 Spacer()
                 Text("\(store.scrollLinesPerStep) 行/次")
                     .font(.caption.monospacedDigit())
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(KeymapConsolePalette.secondary)
             }
 
             HStack(spacing: 10) {
                 Text("慢")
                     .font(.system(size: 14))
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(KeymapConsolePalette.secondary)
                 Slider(
                     value: Binding(
                         get: { Double(store.scrollLinesPerStep) },
@@ -1036,7 +1094,7 @@ struct UnifiedSettingsView: View {
                 )
                 Text("快")
                     .font(.system(size: 14))
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(KeymapConsolePalette.secondary)
                 Button {
                     mutateMappings { try store.setScrollForSettings(MappingStore.defaultScrollLinesPerStep) }
                 } label: { Label("默认", systemImage: "arrow.counterclockwise") }
@@ -1045,10 +1103,57 @@ struct UnifiedSettingsView: View {
 
             Text("影响“向上滚屏”和“向下滚屏”预设动作；长按时也会同步加快。")
                 .font(.system(size: 14))
-                .foregroundColor(.secondary)
+                .foregroundStyle(KeymapConsolePalette.secondary)
         }
     }
 
+}
+
+private struct InstallationStatusSnapshot {
+    let appInstallLocationStatus: InstallationDiagnostics.AppInstallLocationStatus
+    let audioDeviceName: String?
+    let audioDriverInstalled: Bool
+    let virtualHIDStatus: InstallationDiagnostics.VirtualHIDStatus
+    let inputMonitoringGranted: Bool
+    let accessibilityTrusted: Bool
+    let secureEventInputEnabled: Bool
+    let secureInputOwnerSummary: String?
+    let bundledAudioDriverAvailable: Bool
+    let bundledVirtualHIDAvailable: Bool
+    let bundledHIDHelperDaemonURL: URL?
+    let karabinerManagerInstalled: Bool
+
+    static let loading = InstallationStatusSnapshot(
+        appInstallLocationStatus: .developmentBinary,
+        audioDeviceName: nil,
+        audioDriverInstalled: false,
+        virtualHIDStatus: .notInstalled,
+        inputMonitoringGranted: false,
+        accessibilityTrusted: false,
+        secureEventInputEnabled: false,
+        secureInputOwnerSummary: nil,
+        bundledAudioDriverAvailable: false,
+        bundledVirtualHIDAvailable: false,
+        bundledHIDHelperDaemonURL: nil,
+        karabinerManagerInstalled: false
+    )
+
+    static func capture() -> InstallationStatusSnapshot {
+        InstallationStatusSnapshot(
+            appInstallLocationStatus: InstallationDiagnostics.appInstallLocationStatus,
+            audioDeviceName: InstallationDiagnostics.audioDeviceName,
+            audioDriverInstalled: InstallationDiagnostics.audioDriverInstalled,
+            virtualHIDStatus: InstallationDiagnostics.virtualHIDStatus,
+            inputMonitoringGranted: HIDMonitor.isInputMonitoringGranted,
+            accessibilityTrusted: KeyInjector.isAccessibilityTrusted,
+            secureEventInputEnabled: SecureEventInputDiagnostics.isSecureEventInputEnabled,
+            secureInputOwnerSummary: SecureEventInputDiagnostics.secureInputOwnerSummary,
+            bundledAudioDriverAvailable: InstallationDiagnostics.bundledAudioDriverAvailable,
+            bundledVirtualHIDAvailable: InstallationDiagnostics.bundledVirtualHIDAvailable,
+            bundledHIDHelperDaemonURL: InstallationDiagnostics.bundledHIDHelperDaemonURL,
+            karabinerManagerInstalled: InstallationDiagnostics.karabinerManagerInstalled
+        )
+    }
 }
 
 struct AppTemplateChoice: Identifiable, Hashable {

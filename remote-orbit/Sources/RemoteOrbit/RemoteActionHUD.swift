@@ -43,21 +43,47 @@ enum RemoteActionHUDState: Equatable {
 final class RemoteActionHUD {
     static let backgroundAlpha: CGFloat = 0.38
     static let borderAlpha: CGFloat = 0.28
+    static let reducedTransparencyBackgroundAlpha: CGFloat = 0.88
+    static let increasedContrastBorderAlpha: CGFloat = 0.65
+    static let increasedContrastBackgroundAlpha: CGFloat = 0.62
+
+    private struct HUDViews {
+        let container: RemoteActionHUDContainerView
+        let marker: NSImageView
+        let title: NSTextField
+        let detail: NSTextField
+    }
 
     private let panelSize = NSSize(width: 430, height: 78)
     private let isEnabledProvider: () -> Bool
+    private let reduceTransparencyProvider: () -> Bool
+    private let increaseContrastProvider: () -> Bool
     private let presentPanel: (NSPanel) -> Void
+    private let dismissPanel: (NSPanel) -> Void
     private var panel: NSPanel?
+    private var hudViews: HUDViews?
     private var dismissWorkItem: DispatchWorkItem?
+
+    var hasPendingAutoDismiss: Bool {
+        dismissWorkItem != nil
+    }
 
     init(
         isEnabled: @escaping () -> Bool = { AppStorage.actionHUDEnabled },
+        reduceTransparency: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency },
+        increaseContrast: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast },
         presentPanel: @escaping (NSPanel) -> Void = { panel in
-            if !panel.isVisible { panel.orderFrontRegardless() }
+            panel.orderFrontRegardless()
+        },
+        dismissPanel: @escaping (NSPanel) -> Void = { panel in
+            panel.orderOut(nil)
         }
     ) {
         self.isEnabledProvider = isEnabled
+        self.reduceTransparencyProvider = reduceTransparency
+        self.increaseContrastProvider = increaseContrast
         self.presentPanel = presentPanel
+        self.dismissPanel = dismissPanel
     }
 
     func show(
@@ -115,9 +141,17 @@ final class RemoteActionHUD {
         let panel = panel ?? makePanel()
         self.panel = panel
         dismissWorkItem?.cancel()
+        dismissWorkItem = nil
 
-        let content = makeContent(button: button, gesture: gesture, action: action, state: state)
-        panel.contentView = content
+        let views: HUDViews
+        if let existing = hudViews, panel.contentView === existing.container {
+            views = existing
+        } else {
+            views = buildContentViews()
+            hudViews = views
+            panel.contentView = views.container
+        }
+        configure(views, button: button, gesture: gesture, action: action, state: state)
         panel.setContentSize(panelSize)
         position(panel)
         presentPanel(panel)
@@ -130,9 +164,15 @@ final class RemoteActionHUD {
         guard !keepsVisible else { return }
 
         let work = DispatchWorkItem { [weak self, weak panel] in
-            panel?.orderOut(nil)
-            if self?.panel === panel {
-                self?.dismissWorkItem = nil
+            if let self {
+                if self.panel === panel {
+                    self.dismissWorkItem = nil
+                }
+                if let panel {
+                    self.dismissPanel(panel)
+                }
+            } else {
+                panel?.orderOut(nil)
             }
         }
         dismissWorkItem = work
@@ -142,17 +182,28 @@ final class RemoteActionHUD {
     // Build the actual AppKit content separately from the nonactivating panel
     // so the same layout can be verified without showing a desktop window.
     func makeContent(button: RemoteButton, gesture: String, action: String, state: RemoteActionHUDState) -> NSView {
-        let content = RemoteActionHUDContainerView(frame: NSRect(origin: .zero, size: panelSize))
+        let views = buildContentViews()
+        configure(views, button: button, gesture: gesture, action: action, state: state)
+        return views.container
+    }
+
+    private func buildContentViews() -> HUDViews {
+        let content = RemoteActionHUDContainerView(
+            frame: NSRect(origin: .zero, size: panelSize),
+            alphasProvider: { [weak self] in
+                self?.effectiveSurfaceAlphas() ?? (Self.backgroundAlpha, Self.borderAlpha)
+            }
+        )
         content.appearance = NSAppearance(named: .darkAqua)
 
-        let marker = NSImageView(image: markerImage(for: state))
-        marker.contentTintColor = state.color
+        let marker = NSImageView()
+        marker.identifier = NSUserInterfaceItemIdentifier("hud-marker")
         marker.imageScaling = .scaleProportionallyUpOrDown
         marker.translatesAutoresizingMaskIntoConstraints = false
         marker.wantsLayer = true
         marker.shadow = makeLegibilityShadow()
 
-        let title = NSTextField(labelWithString: "\(button.displayName) · \(gesture)")
+        let title = NSTextField(labelWithString: "")
         title.alignment = .center
         title.identifier = NSUserInterfaceItemIdentifier("hud-title")
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -163,12 +214,11 @@ final class RemoteActionHUD {
         title.wantsLayer = true
         title.shadow = makeLegibilityShadow()
 
-        let detail = NSTextField(labelWithString: "\(action) · \(state.title)")
+        let detail = NSTextField(labelWithString: "")
         detail.alignment = .center
         detail.identifier = NSUserInterfaceItemIdentifier("hud-detail")
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.font = .systemFont(ofSize: 16, weight: .medium)
-        detail.textColor = state.color.withAlphaComponent(0.92)
         detail.maximumNumberOfLines = 1
         // Keep the final state visible when an unusually long action is elided.
         detail.lineBreakMode = .byTruncatingMiddle
@@ -203,13 +253,45 @@ final class RemoteActionHUD {
             row.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor),
             detail.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -detailHorizontalOutset),
         ])
-        return content
+        return HUDViews(container: content, marker: marker, title: title, detail: detail)
+    }
+
+    private func configure(
+        _ views: HUDViews,
+        button: RemoteButton,
+        gesture: String,
+        action: String,
+        state: RemoteActionHUDState
+    ) {
+        views.container.applyLayerAppearance()
+        views.marker.image = markerImage(for: state)
+        views.marker.contentTintColor = state.color
+        views.title.stringValue = "\(button.displayName) · \(gesture)"
+        views.detail.stringValue = "\(action) · \(state.title)"
+        views.detail.textColor = state.color.withAlphaComponent(0.92)
+    }
+
+    private func effectiveSurfaceAlphas() -> (background: CGFloat, border: CGFloat) {
+        let reduceTransparency = reduceTransparencyProvider()
+        let increaseContrast = increaseContrastProvider()
+        let backgroundAlpha: CGFloat
+        if reduceTransparency {
+            backgroundAlpha = Self.reducedTransparencyBackgroundAlpha
+        } else if increaseContrast {
+            backgroundAlpha = Self.increasedContrastBackgroundAlpha
+        } else {
+            backgroundAlpha = Self.backgroundAlpha
+        }
+        let borderAlpha = increaseContrast ? Self.increasedContrastBorderAlpha : Self.borderAlpha
+        return (backgroundAlpha, borderAlpha)
     }
 
     private func dismissNow() {
         dismissWorkItem?.cancel()
         dismissWorkItem = nil
-        panel?.orderOut(nil)
+        if let panel {
+            dismissPanel(panel)
+        }
     }
 
     private func markerImage(for state: RemoteActionHUDState) -> NSImage {
@@ -247,7 +329,7 @@ final class RemoteActionHUD {
         )
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.isFloatingPanel = true
-        panel.level = .statusBar
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.backgroundColor = .clear
         panel.isOpaque = false
@@ -276,15 +358,22 @@ final class RemoteActionHUD {
 }
 
 private final class RemoteActionHUDContainerView: NSView {
+    private let alphasProvider: () -> (background: CGFloat, border: CGFloat)
+
     override var wantsUpdateLayer: Bool { true }
 
-    override init(frame frameRect: NSRect) {
+    init(
+        frame frameRect: NSRect,
+        alphasProvider: @escaping () -> (background: CGFloat, border: CGFloat)
+    ) {
+        self.alphasProvider = alphasProvider
         super.init(frame: frameRect)
         wantsLayer = true
         applyLayerAppearance()
     }
 
     required init?(coder: NSCoder) {
+        self.alphasProvider = { (RemoteActionHUD.backgroundAlpha, RemoteActionHUD.borderAlpha) }
         super.init(coder: coder)
         wantsLayer = true
         applyLayerAppearance()
@@ -294,14 +383,15 @@ private final class RemoteActionHUDContainerView: NSView {
         applyLayerAppearance()
     }
 
-    private func applyLayerAppearance() {
+    func applyLayerAppearance() {
         guard let layer else { return }
+        let (backgroundAlpha, borderAlpha) = alphasProvider()
         let baseColor = NSColor(KeymapConsolePalette.background)
         let tintColor = baseColor.usingColorSpace(.sRGB) ?? baseColor
         layer.cornerRadius = 16
         layer.masksToBounds = true
         layer.borderWidth = 1
-        layer.borderColor = NSColor.white.withAlphaComponent(RemoteActionHUD.borderAlpha).cgColor
-        layer.backgroundColor = tintColor.withAlphaComponent(RemoteActionHUD.backgroundAlpha).cgColor
+        layer.borderColor = NSColor.white.withAlphaComponent(borderAlpha).cgColor
+        layer.backgroundColor = tintColor.withAlphaComponent(backgroundAlpha).cgColor
     }
 }

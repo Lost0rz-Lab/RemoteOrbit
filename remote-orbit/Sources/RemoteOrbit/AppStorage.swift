@@ -186,6 +186,10 @@ enum AppStorage {
         return byteSize(of: logsDirectory)
     }
 
+    static func logsTotalByteSizeWithoutFlush() -> UInt64 {
+        byteSize(of: logsDirectory)
+    }
+
     /// Clear on each writer's own serialized queue; expose partial failure.
     @discardableResult
     static func clearAllLogs() -> [String] {

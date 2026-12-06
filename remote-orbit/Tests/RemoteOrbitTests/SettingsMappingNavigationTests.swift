@@ -166,6 +166,7 @@ final class SettingsMappingNavigationTests: XCTestCase {
         XCTAssertFalse(main.contains("SettingsWindow.open("))
         let view = try String(contentsOf: root.appendingPathComponent("Sources/RemoteOrbit/KeyMapping/SettingsUnifiedView.swift"), encoding: .utf8)
         for feature in ["LaunchAtLogin.setEnabled", "AppStorage.actionHUDEnabled", "session.onActionHUDChanged",
+                        "session.presentFilePanel",
                         "Log.setEnabled", "AppStorage.recordingEnabled",
                         "SystemAudioDeviceManager.selectInput", "SystemAudioDeviceManager.selectOutput",
                         "DiagnosticExporter().export", "InstallationRepair.reinstallBundledAudioDriver",
