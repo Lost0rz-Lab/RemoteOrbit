@@ -513,4 +513,43 @@ final class ButtonActionTests: XCTestCase {
         XCTAssertFalse(KeyInjector.isAsynchronous(.preset(.geminiInsertNewline)))
         XCTAssertFalse(KeyInjector.isAsynchronous(.preset(.geminiStopOrDeny)))
     }
+
+    func testObsidianRunProcessWithTimeoutCapturesNormalOutput() throws {
+        let result = try ObsidianCommandAdapter.runProcessWithTimeout(
+            executableURL: URL(fileURLWithPath: "/bin/echo"),
+            arguments: ["__RO_FOCUS__|ok"],
+            timeout: 2.0
+        )
+
+        XCTAssertFalse(result.timedOut)
+        XCTAssertEqual(result.terminationStatus, 0)
+        XCTAssertEqual(result.output, "__RO_FOCUS__|ok")
+    }
+
+    func testObsidianRunProcessWithTimeoutCapturesLargeOutputWithoutDeadlock() throws {
+        let result = try ObsidianCommandAdapter.runProcessWithTimeout(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "head -c 131072 /dev/zero | tr '\\0' 'a'"],
+            timeout: 5.0
+        )
+
+        XCTAssertFalse(result.timedOut)
+        XCTAssertEqual(result.terminationStatus, 0)
+        XCTAssertEqual(result.output.count, 131_072)
+    }
+
+    func testObsidianRunProcessWithTimeoutTerminatesHangingProcessWithoutCrash() throws {
+        let start = Date()
+        let result = try ObsidianCommandAdapter.runProcessWithTimeout(
+            executableURL: URL(fileURLWithPath: "/bin/sleep"),
+            arguments: ["5"],
+            timeout: 0.15
+        )
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertTrue(result.timedOut)
+        XCTAssertNil(result.terminationStatus)
+        XCTAssertEqual(result.output, "")
+        XCTAssertLessThan(elapsed, 2.0)
+    }
 }

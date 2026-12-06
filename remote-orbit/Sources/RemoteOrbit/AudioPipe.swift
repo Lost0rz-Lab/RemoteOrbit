@@ -338,6 +338,9 @@ final class AudioPipe: NSObject {
         stateLock.lock()
         let recovered = outputDeviceReady
         let active = remoteActive
+        if recovered && active {
+            realtimeDiagnostics.setRemoteActive(true)
+        }
         stateLock.unlock()
         halLifecycleLock.unlock()
 
@@ -453,11 +456,11 @@ final class AudioPipe: NSObject {
             outputDrainTimeoutWorkItem?.cancel()
             outputDrainTimeoutWorkItem = nil
             remoteOutputDrainWaiter = nil
+            realtimeDiagnostics.setDrainWaiterRequested(false)
         }
         stateLock.unlock()
 
         if drained {
-            realtimeDiagnostics.setDrainWaiterRequested(false)
             VoiceTimingLogger.recordQueueEmpty(
                 timestampNanoseconds: P1A4MonotonicClock.nowNanoseconds()
             )
@@ -564,6 +567,12 @@ final class AudioPipe: NSObject {
 
     var isReceiverReadinessHoldArmedForTesting: Bool {
         atomicLoad64(&receiverHoldDeadlineNanoseconds) > 0
+    }
+
+    var hasDrainWaiterRequestedForTesting: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return realtimeDiagnostics.hasDrainWaiterRequested()
     }
 
     @discardableResult

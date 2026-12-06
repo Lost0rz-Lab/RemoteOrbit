@@ -436,6 +436,22 @@ final class BLEBridge: NSObject {
         bleQueue.sync { transportState.canReuseReadyTransport }
     }
 
+    var isStreamingForTesting: Bool {
+        bleQueue.sync { isStreaming }
+    }
+
+    var hasVoiceCloseTimeoutForTesting: Bool {
+        bleQueue.sync { voiceCloseTimeoutWorkItem != nil }
+    }
+
+    var hasActiveWavRecorderForTesting: Bool {
+        bleQueue.sync { wavRecorder != nil }
+    }
+
+    var hasAdoptedPhysicalRetirementForTesting: Bool {
+        bleQueue.sync { adoptedPhysicalRetirement != nil }
+    }
+
     func beginPreHIDPhysicalStreamForTesting() {
         performOnBLEQueueSynchronously {
             AudioPipe.shared.beginRemoteCandidate()
@@ -1323,10 +1339,7 @@ final class BLEBridge: NSObject {
         VoiceTimingLogger.mergeContinuityRenderSnapshot(continuitySnapshot)
         keepAliveTimer?.cancel()
         keepAliveTimer = nil
-        if let recorder = wavRecorder {
-            recorder.close()
-            wavRecorder = nil
-        }
+        closeActiveWavRecorder()
         let wasStreaming = isStreaming
         if wasStreaming {
             AudioPipe.shared.noteRemoteTransportStopReceived()
@@ -2140,26 +2153,46 @@ extension BLEBridge: CBPeripheralDelegate {
                     "error_code": .string(String(format: "0x%04x", code)),
                 ]
             )
-            let wasActive = isStreaming
-                || transportState.micOpenRequested
+            let wasStreaming = isStreaming
+            let endedStreamOwnership = streamOwnership
+            let hadVoiceIntent = transportState.micOpenRequested
                 || transportState.voiceInputRequested
+            let hadActiveDrainOrClose = (voiceCloseTimeoutWorkItem != nil)
+                || (audioStopDrainWorkItem != nil)
+            let wasActive = wasStreaming || hadVoiceIntent
             _ = cancelPostReleaseGrace(reason: "mic_open_error")
             releasedHostMicOpenGrace = nil
+            adoptedPhysicalRetirement = nil
             transportState.finishVoiceSession()
             stopKeepAliveTimer()
-            if isStreaming {
+            voiceCloseTimeoutWorkItem?.cancel()
+            voiceCloseTimeoutWorkItem = nil
+            pendingAudioStopReason = nil
+            if wasStreaming || hadActiveDrainOrClose {
+                closeActiveWavRecorder()
+                let continuitySnapshot = AudioPipe.shared.endRemoteAudioDiagnostics()
+                VoiceTimingLogger.mergeContinuityRenderSnapshot(continuitySnapshot)
+            }
+            if wasStreaming {
                 isStreaming = false
                 streamOwnership = .none
                 hasNotifiedAudioFrameForCurrentStream = false
                 protocolHandler.endAudioStream()
                 AudioPipe.shared.noteRemoteTransportStopReceived()
             }
+            _ = retireAudioStopDrainBarrier()
             if physicalHTTEdgeActive {
                 physicalHTTEdgeActive = false
                 notifyPhysicalHTTVoiceEdge(false)
             }
             updateDiagnosticTransportState()
-            if wasActive {
+            if wasStreaming && endedStreamOwnership == .preHIDPhysical {
+                AudioPipe.shared.endRemoteCandidate()
+                notifyPreHIDPhysicalStreaming(false)
+                if hadVoiceIntent {
+                    notifyStreaming(false)
+                }
+            } else if wasActive {
                 notifyStreaming(false)
             }
         case .unknown(let d):
@@ -2391,20 +2424,7 @@ extension BLEBridge: CBPeripheralDelegate {
         levelPeak = 0
         notifyLevel(-120, peak: 0)
         diagFrameCount = 0
-        if let w = wavRecorder {
-            let wavPath = w.wavPath
-            w.close()
-            let wavSamples = w.totalSamples
-            print("[WAV] closed \(w.filename)")
-            print(String(
-                format: "[AUDIO-PATH] WAV_SUMMARY path=%@ wav_samples=%llu wav_audio_ms=%.1f lifecycle_elapsed_ms=%.1f",
-                wavPath,
-                wavSamples,
-                Double(wavSamples) / Double(w.recordedSampleRate) * 1_000,
-                timing.lifecycleElapsedSeconds * 1_000
-            ))
-            wavRecorder = nil
-        }
+        closeActiveWavRecorder(lifecycleElapsedSeconds: timing.lifecycleElapsedSeconds)
         let streamRMS = streamSampleCount > 0
             ? sqrt(Double(streamSumSquares) / Double(streamSampleCount))
             : 0
@@ -2569,6 +2589,24 @@ extension BLEBridge: CBPeripheralDelegate {
         audioStopDrainEpoch = nil
         notifyVoiceSessionAdmissionAvailable()
         return true
+    }
+
+    private func closeActiveWavRecorder(lifecycleElapsedSeconds: Double? = nil) {
+        guard let recorder = wavRecorder else { return }
+        let wavPath = recorder.wavPath
+        recorder.close()
+        let wavSamples = recorder.totalSamples
+        print("[WAV] closed \(recorder.filename)")
+        if let lifecycleElapsedSeconds {
+            print(String(
+                format: "[AUDIO-PATH] WAV_SUMMARY path=%@ wav_samples=%llu wav_audio_ms=%.1f lifecycle_elapsed_ms=%.1f",
+                wavPath,
+                wavSamples,
+                Double(wavSamples) / Double(recorder.recordedSampleRate) * 1_000,
+                lifecycleElapsedSeconds * 1_000
+            ))
+        }
+        wavRecorder = nil
     }
 
     private func notifyVoiceSessionAdmissionAvailable() {

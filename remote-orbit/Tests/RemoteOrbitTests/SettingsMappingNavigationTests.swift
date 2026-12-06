@@ -177,4 +177,21 @@ final class SettingsMappingNavigationTests: XCTestCase {
             XCTAssertTrue(view.contains(feature), "Missing unified settings route: \(feature)")
         }
     }
+
+    func testUnifiedSettingsModalAndLoadingInvariants() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let view = try String(
+            contentsOf: root.appendingPathComponent("Sources/RemoteOrbit/KeyMapping/SettingsUnifiedView.swift"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(view.contains("@State private var isFilePanelActive = false"))
+        XCTAssertTrue(view.contains("session.settingsModalActive = alertActive || panelActive"))
+        XCTAssertTrue(view.contains("importMappingConfiguration(preArmedFilePanel: true)"))
+        XCTAssertTrue(view.contains("@State private var installationSnapshot: InstallationStatusSnapshot? = nil"))
+        XCTAssertTrue(view.contains("\"检测中…\""))
+        XCTAssertFalse(view.contains("InstallationStatusSnapshot.loading"))
+        XCTAssertFalse(view.contains("static let loading = InstallationStatusSnapshot("))
+    }
 }

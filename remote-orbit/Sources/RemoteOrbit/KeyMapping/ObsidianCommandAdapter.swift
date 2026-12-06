@@ -137,14 +137,43 @@ enum ObsidianCommandAdapter {
         guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier
         else { return }
 
-        let process = Process()
-        process.executableURL = executableURL
         let script = focusJavaScript(for: command)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        process.arguments = [
-            "eval",
-            "code=\(script)"
-        ]
+
+        do {
+            let result = try runProcessWithTimeout(
+                executableURL: executableURL,
+                arguments: [
+                    "eval",
+                    "code=\(script)"
+                ],
+                timeout: cliTimeout
+            )
+            if result.timedOut {
+                print("[OBSIDIAN] CLI focus timed out (\(command.label))")
+                return
+            }
+            guard result.terminationStatus == 0 else {
+                print("[OBSIDIAN] CLI focus failed (\(command.label)): \(result.output)")
+                return
+            }
+
+            rememberEditorFrame(from: result.output)
+            print("[OBSIDIAN] CLI focus \(command.label): \(result.output)")
+        } catch {
+            print("[OBSIDIAN] CLI focus launch failed (\(command.label)): \(error)")
+        }
+    }
+
+    internal static func runProcessWithTimeout(
+        executableURL: URL,
+        arguments: [String],
+        timeout: TimeInterval
+    ) throws -> (timedOut: Bool, terminationStatus: Int32?, output: String) {
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -155,8 +184,8 @@ enum ObsidianCommandAdapter {
         var eofSignaled = false
         let readHandle = pipe.fileHandleForReading
         readHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
+            let chunk = try? handle.read(upToCount: 65_536)
+            guard let chunk, !chunk.isEmpty else {
                 handle.readabilityHandler = nil
                 outputLock.lock()
                 let shouldSignal = !eofSignaled
@@ -168,8 +197,9 @@ enum ObsidianCommandAdapter {
                 return
             }
             outputLock.lock()
-            if outputData.count < 1_048_576 {
-                outputData.append(chunk)
+            let remaining = 1_048_576 - outputData.count
+            if remaining > 0 {
+                outputData.append(chunk.prefix(remaining))
             }
             outputLock.unlock()
         }
@@ -181,19 +211,19 @@ enum ObsidianCommandAdapter {
 
         do {
             try process.run()
-            if exitSemaphore.wait(timeout: .now() + cliTimeout) == .timedOut {
+            if exitSemaphore.wait(timeout: .now() + timeout) == .timedOut {
                 if process.isRunning {
                     process.terminate()
                 }
                 _ = exitSemaphore.wait(timeout: .now() + 0.2)
                 readHandle.readabilityHandler = nil
-                try? readHandle.close()
-                print("[OBSIDIAN] CLI focus timed out (\(command.label))")
-                return
+                process.terminationHandler = nil
+                return (timedOut: true, terminationStatus: nil, output: "")
             }
             process.waitUntilExit()
             _ = eofSemaphore.wait(timeout: .now() + 0.5)
             readHandle.readabilityHandler = nil
+            process.terminationHandler = nil
             outputLock.lock()
             let capturedData = outputData
             outputLock.unlock()
@@ -201,17 +231,15 @@ enum ObsidianCommandAdapter {
                 data: capturedData,
                 encoding: .utf8
             )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard process.terminationStatus == 0 else {
-                print("[OBSIDIAN] CLI focus failed (\(command.label)): \(output)")
-                return
-            }
-
-            rememberEditorFrame(from: output)
-            print("[OBSIDIAN] CLI focus \(command.label): \(output)")
+            return (
+                timedOut: false,
+                terminationStatus: process.terminationStatus,
+                output: output
+            )
         } catch {
             readHandle.readabilityHandler = nil
             process.terminationHandler = nil
-            print("[OBSIDIAN] CLI focus launch failed (\(command.label)): \(error)")
+            throw error
         }
     }
 

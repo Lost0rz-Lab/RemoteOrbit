@@ -433,4 +433,38 @@ final class AudioPipeTests: XCTestCase {
         _ = pipe.setRemoteActive(false)
         pipe.endRemoteCandidate()
     }
+
+    func testWaitForOutputDrainFastCompleteAndTimeoutMaintainDrainWaiterFlagConsistency() {
+        let pipe = AudioPipe.shared
+        _ = pipe.setRemoteActive(false)
+        pipe.endRemoteCandidate()
+        let resetDone = expectation(description: "reset ring before fast-complete check")
+        pipe.waitForOutputDrain(timeout: 0.05, requiresReadyOutputDevice: false) {
+            resetDone.fulfill()
+        }
+        wait(for: [resetDone], timeout: 1.0)
+        XCTAssertFalse(pipe.hasDrainWaiterRequestedForTesting)
+
+        let fastDone = expectation(description: "fast complete when already drained")
+        pipe.waitForOutputDrain(timeout: 0.05, requiresReadyOutputDevice: false) {
+            XCTAssertFalse(pipe.hasDrainWaiterRequestedForTesting)
+            fastDone.fulfill()
+        }
+        XCTAssertFalse(pipe.hasDrainWaiterRequestedForTesting)
+        wait(for: [fastDone], timeout: 1.0)
+        XCTAssertFalse(pipe.hasDrainWaiterRequestedForTesting)
+
+        _ = pipe.setRemoteActive(true)
+        pipe.feed(samples: Array(repeating: Int16(5), count: 160))
+        _ = pipe.setRemoteActive(false)
+
+        let timeoutDone = expectation(description: "drain waiter flag clears on timeout completion")
+        pipe.waitForOutputDrain(timeout: 0.05, requiresReadyOutputDevice: false) {
+            XCTAssertFalse(pipe.hasDrainWaiterRequestedForTesting)
+            timeoutDone.fulfill()
+        }
+        XCTAssertTrue(pipe.hasDrainWaiterRequestedForTesting)
+        wait(for: [timeoutDone], timeout: 1.0)
+        XCTAssertFalse(pipe.hasDrainWaiterRequestedForTesting)
+    }
 }

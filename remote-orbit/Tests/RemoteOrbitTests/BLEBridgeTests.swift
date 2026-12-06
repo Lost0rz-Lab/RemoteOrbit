@@ -1197,4 +1197,59 @@ final class BLEBridgeTests: XCTestCase {
 
         XCTAssertEqual(audioFrameCount, 2)
     }
+
+    func testMicOpenErrorWhileStreamingPerformsFullTeardown() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RemoteOrbitMicOpenErrorWav-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let previousRecording = AppStorage.recordingEnabled
+        defer { AppStorage.recordingEnabled = previousRecording }
+        AppStorage.recordingEnabled = true
+
+        let bridge = BLEBridge()
+        defer { bridge.stop() }
+        bridge.recordingDirectoryOverrideForTesting = directory
+
+        var streamingEvents: [Bool] = []
+        var admissionNotifications = 0
+        bridge.onStreamingChanged = { streaming, _ in streamingEvents.append(streaming) }
+        bridge.onVoiceSessionAdmissionAvailable = { admissionNotifications += 1 }
+
+        bridge.prepareReadyTransportForTesting()
+        bridge.requestVoiceActivationForTesting()
+        bridge.receiveAudioStartForTesting(reason: 0x02, streamID: 0x51)
+        bridge.appendRecordingDataForTesting(
+            rawData: Data([0x01, 0x02]),
+            samples: [100, -100, 200]
+        )
+        bridge.completeNoAudioVoiceCloseForTesting()
+        bridge.beginAudioStopDrainForTesting()
+
+        XCTAssertTrue(bridge.isStreamingForTesting)
+        XCTAssertTrue(bridge.hasVoiceCloseTimeoutForTesting)
+        XCTAssertTrue(bridge.isVoiceSessionAdmissionBlocked)
+        XCTAssertTrue(bridge.hasActiveWavRecorderForTesting)
+
+        bridge.receiveMicOpenErrorForTesting(code: 0x0003)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(bridge.isStreamingForTesting)
+        XCTAssertEqual(bridge.streamOwnershipForTesting, .none)
+        XCTAssertFalse(bridge.hasVoiceCloseTimeoutForTesting)
+        XCTAssertFalse(bridge.isVoiceSessionAdmissionBlocked)
+        XCTAssertEqual(admissionNotifications, 1)
+        XCTAssertFalse(bridge.hasActiveWavRecorderForTesting)
+        XCTAssertFalse(bridge.hasAdoptedPhysicalRetirementForTesting)
+        XCTAssertEqual(streamingEvents, [true, false])
+
+        let wavFiles = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey]
+        ).filter { $0.pathExtension.lowercased() == "wav" }
+        XCTAssertEqual(wavFiles.count, 1)
+        let wavSize = try wavFiles[0].resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        XCTAssertEqual(wavSize, 44 + 3 * MemoryLayout<Int16>.size)
+    }
 }

@@ -49,7 +49,7 @@ struct UnifiedSettingsView: View {
     @State private var installationMessage: String?
     @State private var logsSizeText = "计算中…"
     @State private var recordingsSizeText = "计算中…"
-    @State private var installationSnapshot = InstallationStatusSnapshot.loading
+    @State private var installationSnapshot: InstallationStatusSnapshot? = nil
     @State private var diagnosticsRefreshGeneration = 0
     @State private var audioRefreshGeneration = 0
     @State private var appsRefreshGeneration = 0
@@ -63,6 +63,7 @@ struct UnifiedSettingsView: View {
     @State private var outputSelection = ""
     @State private var audioMessage: String?
     @State private var confirmation: Confirmation?
+    @State private var isFilePanelActive = false
     @State private var applicationChoices: [AppTemplateChoice] = []
     @State private var applicationSearch = ""
     @State private var selectedAppID = ""
@@ -91,6 +92,15 @@ struct UnifiedSettingsView: View {
     }
 
     private var operationActive: Bool { session.settingsOperationActive }
+
+    private func syncSettingsModalActive(
+        hasAlert: Bool? = nil,
+        filePanelActive: Bool? = nil
+    ) {
+        let alertActive = hasAlert ?? (confirmation != nil)
+        let panelActive = filePanelActive ?? isFilePanelActive
+        session.settingsModalActive = alertActive || panelActive
+    }
 
     private func beginOperation() -> Bool {
         guard !session.settingsOperationActive, !session.settingsModalActive else { return false }
@@ -162,30 +172,44 @@ struct UnifiedSettingsView: View {
             refreshInstalledApplications()
             selectedAppID = session.scope.bundleID ?? session.route.bundleIdentifier ?? ""
         }
-        .onChange(of: confirmation != nil) { session.settingsModalActive = $0 }
+        .onChange(of: confirmation != nil) { hasAlert in
+            syncSettingsModalActive(hasAlert: hasAlert)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if !operationActive { refreshLiveState(); refreshAudio() }
         }
         .alert(item: $confirmation) { action in
             Alert(title: Text(action.title), message: Text("此操作将改变本机数据。"),
                   primaryButton: .destructive(Text("确认")) {
-                      session.settingsModalActive = false
-                      switch action {
-                      case .clearLogs: reportStorageClear(AppStorage.clearAllLogs())
-                      case .clearRecordings: reportStorageClear(AppStorage.clearFiles(in: AppStorage.recordingsDirectory))
-                      case .importConfiguration: importMappingConfiguration()
-                      case .resetGlobal:
-                          mutateMappings { try store.resetGlobalForSettings() }
-                      case .resetTemplate:
-                          if let id = pendingTemplateID { mutateMappings { try store.resetTemplateForSettings(id) } }
-                      case .deleteTemplate:
-                          if let id = pendingTemplateID { mutateMappings { try store.deleteTemplateForSettings(id) } }
-                      case .applyPreset:
-                          if let id = pendingPresetID, let app = selectedApplication {
-                              mutateMappings { _ = try store.applyPresetForSettings(id, bundleID: app.bundleIdentifier, appName: app.displayName) }
+                      if action == .importConfiguration {
+                          guard !operationActive, !isFilePanelActive else {
+                              syncSettingsModalActive(hasAlert: false)
+                              return
+                          }
+                          isFilePanelActive = true
+                          syncSettingsModalActive(hasAlert: false, filePanelActive: true)
+                          DispatchQueue.main.async {
+                              importMappingConfiguration(preArmedFilePanel: true)
+                          }
+                      } else {
+                          syncSettingsModalActive(hasAlert: false)
+                          switch action {
+                          case .clearLogs: reportStorageClear(AppStorage.clearAllLogs())
+                          case .clearRecordings: reportStorageClear(AppStorage.clearFiles(in: AppStorage.recordingsDirectory))
+                          case .importConfiguration: break
+                          case .resetGlobal:
+                              mutateMappings { try store.resetGlobalForSettings() }
+                          case .resetTemplate:
+                              if let id = pendingTemplateID { mutateMappings { try store.resetTemplateForSettings(id) } }
+                          case .deleteTemplate:
+                              if let id = pendingTemplateID { mutateMappings { try store.deleteTemplateForSettings(id) } }
+                          case .applyPreset:
+                              if let id = pendingPresetID, let app = selectedApplication {
+                                  mutateMappings { _ = try store.applyPresetForSettings(id, bundleID: app.bundleIdentifier, appName: app.displayName) }
+                              }
                           }
                       }
-                  }, secondaryButton: .cancel { session.settingsModalActive = false })
+                  }, secondaryButton: .cancel { syncSettingsModalActive(hasAlert: false) })
         }
     }
 
@@ -601,7 +625,7 @@ struct UnifiedSettingsView: View {
     }
 
     private func exportDiagnosticBundle() {
-        guard !operationActive, !session.settingsModalActive else { return }
+        guard !operationActive, !session.settingsModalActive, !isFilePanelActive else { return }
         let panel = NSOpenPanel()
         panel.title = "选择诊断包导出目录"
         panel.prompt = "导出到此目录"
@@ -609,9 +633,11 @@ struct UnifiedSettingsView: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        session.settingsModalActive = true
+        isFilePanelActive = true
+        syncSettingsModalActive(filePanelActive: true)
         session.presentFilePanel(panel) { response in
-            session.settingsModalActive = false
+            isFilePanelActive = false
+            syncSettingsModalActive(filePanelActive: false)
             guard response == .OK, let outputDirectory = panel.url else { return }
             guard beginOperation() else { return }
 
@@ -673,14 +699,16 @@ struct UnifiedSettingsView: View {
     }
 
     private func exportMappingConfiguration() {
-        guard !operationActive, !session.settingsModalActive else { return }
+        guard !operationActive, !session.settingsModalActive, !isFilePanelActive else { return }
         let panel = NSSavePanel()
         panel.title = "导出 Remote Orbit 按键配置"
         panel.nameFieldStringValue = "RemoteOrbit-mapping.json"
         panel.allowedContentTypes = [.json]
-        session.settingsModalActive = true
+        isFilePanelActive = true
+        syncSettingsModalActive(filePanelActive: true)
         session.presentFilePanel(panel) { response in
-            session.settingsModalActive = false
+            isFilePanelActive = false
+            syncSettingsModalActive(filePanelActive: false)
             guard response == .OK, let url = panel.url else { return }
 
             do {
@@ -692,16 +720,26 @@ struct UnifiedSettingsView: View {
         }
     }
 
-    private func importMappingConfiguration() {
-        guard !operationActive, !session.settingsModalActive else { return }
+    private func importMappingConfiguration(preArmedFilePanel: Bool = false) {
+        if preArmedFilePanel {
+            guard !operationActive, isFilePanelActive else {
+                isFilePanelActive = false
+                syncSettingsModalActive(filePanelActive: false)
+                return
+            }
+        } else {
+            guard !operationActive, !session.settingsModalActive, !isFilePanelActive else { return }
+            isFilePanelActive = true
+            syncSettingsModalActive(filePanelActive: true)
+        }
         let panel = NSOpenPanel()
         panel.title = "导入 Remote Orbit 按键配置"
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        session.settingsModalActive = true
         session.presentFilePanel(panel) { response in
-            session.settingsModalActive = false
+            isFilePanelActive = false
+            syncSettingsModalActive(filePanelActive: false)
             guard response == .OK, let url = panel.url else { return }
 
             do {
@@ -739,6 +777,9 @@ struct UnifiedSettingsView: View {
     private var installationCard: some View {
         let snapshot = installationSnapshot
         let appDisplay: (String, Color) = {
+            guard let snapshot else {
+                return ("检测中…", KeymapConsolePalette.secondary)
+            }
             switch snapshot.appInstallLocationStatus {
             case .installedInApplications:
                 return ("已安装（/Applications）", .green)
@@ -749,6 +790,9 @@ struct UnifiedSettingsView: View {
             }
         }()
         let driverStatus: (String, Color) = {
+            guard let snapshot else {
+                return ("检测中…", KeymapConsolePalette.secondary)
+            }
             if let deviceName = snapshot.audioDeviceName {
                 return ("已安装 · \(deviceName)", .green)
             }
@@ -757,8 +801,11 @@ struct UnifiedSettingsView: View {
             }
             return ("未检测到", .red)
         }()
-        let virtualHIDState = snapshot.virtualHIDStatus
+        let virtualHIDState = snapshot?.virtualHIDStatus
         let virtualHIDDisplay: (String, Color) = {
+            guard let virtualHIDState else {
+                return ("检测中…", KeymapConsolePalette.secondary)
+            }
             switch virtualHIDState {
             case .ready:
                 return ("已就绪 · 支持任意真实组合键", .green)
@@ -771,6 +818,22 @@ struct UnifiedSettingsView: View {
             case .notInstalled:
                 return ("未安装", .red)
             }
+        }()
+        let inputMonitoringDisplay: (String, Color) = {
+            guard let snapshot else {
+                return ("检测中…", KeymapConsolePalette.secondary)
+            }
+            return snapshot.inputMonitoringGranted
+                ? ("已授权", .green)
+                : ("需要授权", .orange)
+        }()
+        let accessibilityDisplay: (String, Color) = {
+            guard let snapshot else {
+                return ("检测中…", KeymapConsolePalette.secondary)
+            }
+            return snapshot.accessibilityTrusted
+                ? ("已授权", .green)
+                : ("需要授权", .orange)
         }()
 
         return workspaceCard(title: "安装与权限检查", symbolName: "shippingbox") {
@@ -792,15 +855,15 @@ struct UnifiedSettingsView: View {
                 )
                 installationStatusRow(
                     label: "输入监控",
-                    value: snapshot.inputMonitoringGranted ? "已授权" : "需要授权",
-                    color: snapshot.inputMonitoringGranted ? .green : .orange
+                    value: inputMonitoringDisplay.0,
+                    color: inputMonitoringDisplay.1
                 )
                 installationStatusRow(
                     label: "辅助功能",
-                    value: snapshot.accessibilityTrusted ? "已授权" : "需要授权",
-                    color: snapshot.accessibilityTrusted ? .green : .orange
+                    value: accessibilityDisplay.0,
+                    color: accessibilityDisplay.1
                 )
-                if snapshot.secureEventInputEnabled {
+                if let snapshot, snapshot.secureEventInputEnabled {
                     installationStatusRow(
                         label: "系统安全输入",
                         value: "\(snapshot.secureInputOwnerSummary ?? "已开启") · 已切换 BLE 语音旁路，普通遥控器改键暂时受系统限制",
@@ -828,59 +891,61 @@ struct UnifiedSettingsView: View {
                     .controlSize(.regular)
                     .disabled(
                         isRepairingInstallation ||
-                            !snapshot.bundledAudioDriverAvailable
+                            !(snapshot?.bundledAudioDriverAvailable ?? false)
                     )
 
-                    if virtualHIDState == .helperUpdateRequired,
-                       snapshot.bundledHIDHelperDaemonURL != nil {
-                        Button {
-                            beginVirtualHIDHelperUpdate()
-                        } label: {
-                            if isInstallingVirtualHID {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                        .controlSize(.regular)
-                                    Text("正在更新守护服务…")
+                    if let snapshot, let virtualHIDState {
+                        if virtualHIDState == .helperUpdateRequired,
+                           snapshot.bundledHIDHelperDaemonURL != nil {
+                            Button {
+                                beginVirtualHIDHelperUpdate()
+                            } label: {
+                                if isInstallingVirtualHID {
+                                    HStack(spacing: 8) {
+                                        ProgressView()
+                                            .controlSize(.regular)
+                                        Text("正在更新守护服务…")
+                                    }
+                                } else {
+                                    Label("更新虚拟键盘守护服务", systemImage: "arrow.triangle.2.circlepath.circle")
                                 }
-                            } else {
-                                Label("更新虚拟键盘守护服务", systemImage: "arrow.triangle.2.circlepath.circle")
                             }
-                        }
-                        .buttonStyle(KeymapConsoleButtonStyle())
-                        .controlSize(.regular)
-                        .disabled(isInstallingVirtualHID || isRepairingInstallation)
-                    } else if virtualHIDState != .ready, snapshot.bundledVirtualHIDAvailable {
-                        Button {
-                            beginVirtualHIDInstallation()
-                        } label: {
-                            if isInstallingVirtualHID {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                        .controlSize(.regular)
-                                    Text("正在安装虚拟键盘…")
+                            .buttonStyle(KeymapConsoleButtonStyle())
+                            .controlSize(.regular)
+                            .disabled(isInstallingVirtualHID || isRepairingInstallation)
+                        } else if virtualHIDState != .ready, snapshot.bundledVirtualHIDAvailable {
+                            Button {
+                                beginVirtualHIDInstallation()
+                            } label: {
+                                if isInstallingVirtualHID {
+                                    HStack(spacing: 8) {
+                                        ProgressView()
+                                            .controlSize(.regular)
+                                        Text("正在安装虚拟键盘…")
+                                    }
+                                } else {
+                                    Label(
+                                        virtualHIDState == .notInstalled ? "安装并启用虚拟键盘驱动" : "修复虚拟键盘服务",
+                                        systemImage: "keyboard.badge.ellipsis"
+                                    )
                                 }
-                            } else {
-                                Label(
-                                    virtualHIDState == .notInstalled ? "安装并启用虚拟键盘驱动" : "修复虚拟键盘服务",
-                                    systemImage: "keyboard.badge.ellipsis"
-                                )
                             }
+                            .buttonStyle(KeymapConsoleButtonStyle())
+                            .controlSize(.regular)
+                            .disabled(isInstallingVirtualHID || isRepairingInstallation)
                         }
-                        .buttonStyle(KeymapConsoleButtonStyle())
-                        .controlSize(.regular)
-                        .disabled(isInstallingVirtualHID || isRepairingInstallation)
-                    }
 
-                    if virtualHIDState == .awaitingDriverApproval, snapshot.karabinerManagerInstalled {
-                        Button {
-                            guard beginOperation() else { return }
-                            isInstallingVirtualHID = true
-                            InstallationRepair.activateVirtualHIDDriverExtension { result in
-                                finishVirtualHIDRepair(result)
-                            }
-                        } label: { Label("激活虚拟键盘扩展", systemImage: "keyboard") }
-                        .buttonStyle(KeymapConsoleButtonStyle())
-                        .controlSize(.regular)
+                        if virtualHIDState == .awaitingDriverApproval, snapshot.karabinerManagerInstalled {
+                            Button {
+                                guard beginOperation() else { return }
+                                isInstallingVirtualHID = true
+                                InstallationRepair.activateVirtualHIDDriverExtension { result in
+                                    finishVirtualHIDRepair(result)
+                                }
+                            } label: { Label("激活虚拟键盘扩展", systemImage: "keyboard") }
+                            .buttonStyle(KeymapConsoleButtonStyle())
+                            .controlSize(.regular)
+                        }
                     }
 
                     Button {
@@ -908,7 +973,7 @@ struct UnifiedSettingsView: View {
                     .buttonStyle(KeymapConsoleButtonStyle())
                     .controlSize(.regular)
 
-                    if !snapshot.bundledAudioDriverAvailable {
+                    if let snapshot, !snapshot.bundledAudioDriverAvailable {
                         Text("当前安装包未附带可补装的音频组件")
                             .font(.system(size: 14))
                             .foregroundStyle(.orange)
@@ -1122,21 +1187,6 @@ private struct InstallationStatusSnapshot {
     let bundledVirtualHIDAvailable: Bool
     let bundledHIDHelperDaemonURL: URL?
     let karabinerManagerInstalled: Bool
-
-    static let loading = InstallationStatusSnapshot(
-        appInstallLocationStatus: .developmentBinary,
-        audioDeviceName: nil,
-        audioDriverInstalled: false,
-        virtualHIDStatus: .notInstalled,
-        inputMonitoringGranted: false,
-        accessibilityTrusted: false,
-        secureEventInputEnabled: false,
-        secureInputOwnerSummary: nil,
-        bundledAudioDriverAvailable: false,
-        bundledVirtualHIDAvailable: false,
-        bundledHIDHelperDaemonURL: nil,
-        karabinerManagerInstalled: false
-    )
 
     static func capture() -> InstallationStatusSnapshot {
         InstallationStatusSnapshot(
