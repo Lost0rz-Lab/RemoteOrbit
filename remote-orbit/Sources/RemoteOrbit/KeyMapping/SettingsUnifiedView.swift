@@ -43,6 +43,7 @@ struct UnifiedSettingsView: View {
     @State private var launchAtLoginError: String?
     @State private var loggingEnabled = Log.isEnabled
     @State private var recordingEnabled = AppStorage.recordingEnabled
+    @State private var actionHUDEnabled = AppStorage.actionHUDEnabled
     @State private var isRepairingInstallation = false
     @State private var isInstallingVirtualHID = false
     @State private var installationMessage: String?
@@ -379,6 +380,7 @@ struct UnifiedSettingsView: View {
         launchAtLoginEnabled = LaunchAtLogin.isEnabled
         loggingEnabled = Log.isEnabled
         recordingEnabled = AppStorage.recordingEnabled
+        actionHUDEnabled = AppStorage.actionHUDEnabled
         installationRefreshID = UUID()
         storageRefreshID = UUID()
     }
@@ -401,6 +403,18 @@ struct UnifiedSettingsView: View {
                         }
                     ))
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Toggle("显示按键操作提示", isOn: Binding(
+                        get: { actionHUDEnabled },
+                        set: { value in
+                            AppStorage.actionHUDEnabled = value
+                            actionHUDEnabled = AppStorage.actionHUDEnabled
+                        }
+                    ))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("关闭后不显示按键或语音状态悬浮窗；开启后使用半透明提示。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
 
                     Toggle("记录运行日志", isOn: Binding(
                         get: { loggingEnabled },
