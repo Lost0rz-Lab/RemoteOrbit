@@ -45,9 +45,8 @@ struct PresetApplication: Identifiable, Hashable {
 
 /// 内置模板库。
 enum AppTemplatePresetLibrary {
-    /// Every built-in app template exposes the same Orbit-owned contextual
-    /// map on TV long press. The action resolves the foreground app at the
-    /// moment it is shown, so the display remains app-specific.
+    /// Optional profile for explicitly binding keymap inspection to a gesture.
+    /// Built-in templates do not assign this helper to TV long press.
     static let defaultKeymapInspectionProfile = ButtonGestureProfile(
         isEnabled: true,
         longPress: .preset(.inspectCurrentKeymap),
@@ -390,7 +389,6 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.deleteBackward),
             longPressBehavior: .repeatWhileHeld
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let floatTabsGestureProfiles: [RemoteButton: ButtonGestureProfile] = [
@@ -409,13 +407,10 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.reloadPage),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let floatTabsBrowseGestureProfiles = floatTabsGestureProfiles
-    private static let defaultKeymapGestureProfiles: [RemoteButton: ButtonGestureProfile] = [
-        .tv: defaultKeymapInspectionProfile,
-    ]
+    private static let defaultKeymapGestureProfiles: [RemoteButton: ButtonGestureProfile] = [:]
 
     private static let ghosttyBindings = overlay([
         .power: .preset(.disabled),
@@ -448,7 +443,6 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.ghosttyClearScreen),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let neteaseBindings = overlay([
@@ -510,7 +504,6 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.browserReloadNoCache),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let iinaBindings = overlay([
@@ -544,7 +537,6 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.iinaResetSpeed),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let codeWorkspaceBindings = overlay([
@@ -573,7 +565,6 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.paste),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let xcodeBindings = overlay([
@@ -602,7 +593,6 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.xcodeToggleDebugArea),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let t3CodeBindings = overlay([
@@ -640,8 +630,9 @@ enum AppTemplatePresetLibrary {
         .tv: ButtonGestureProfile(
             isEnabled: true,
             doubleTap: .preset(.t3ToggleTerminal),
-            longPress: .preset(.inspectCurrentKeymap),
-            longPressBehavior: .triggerOnce
+            longPress: nil,
+            longPressBehavior: .none,
+            longPressEnabled: false
         ),
     ]
 
@@ -676,7 +667,6 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.geminiNewTemporaryChat),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 
     private static let wechatBindings = overlay([
@@ -710,6 +700,5 @@ enum AppTemplatePresetLibrary {
             longPress: .preset(.wechatLock),
             longPressBehavior: .triggerOnce
         ),
-        .tv: defaultKeymapInspectionProfile,
     ]
 }

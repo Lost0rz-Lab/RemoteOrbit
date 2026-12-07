@@ -210,6 +210,110 @@ enum KeymapOverlayLayout {
     static let cardTitleSize: CGFloat = 20
     static let secondaryFontSize: CGFloat = 14
 
+    struct OverviewMetrics {
+        let side: CGFloat
+        let remoteWidth: CGFloat
+        let remoteHeight: CGFloat
+        let gap: CGFloat
+        let padding: CGFloat
+        let cardSpacing: CGFloat
+        let cardVerticalPadding: CGFloat
+        let cardHorizontalPadding: CGFloat
+        let cardLineSpacing: CGFloat
+        let cardMinHeight: CGFloat
+        let iconSize: CGFloat
+        let titleFontSize: CGFloat
+        let actionFontSize: CGFloat
+        let gestureFontSize: CGFloat
+        let estimatedColumnHeights: (left: CGFloat, right: CGFloat)
+    }
+
+    /// Fit the overview map to the viewport left between the header and status
+    /// bar. Line counts include each card title and its visible action/status
+    /// rows, so dense cards influence the same scale as the rendered content.
+    static func overviewMetrics(
+        panelWidth: CGFloat,
+        viewportHeight: CGFloat,
+        leftLineCounts: [Int],
+        rightLineCounts: [Int]
+    ) -> OverviewMetrics {
+        let widths = centeredWidths(panelWidth: panelWidth)
+        let safeHeight = max(1, viewportHeight)
+        let remoteHeight = min(safeHeight, min(widths.remote * 420 / 160, max(180, safeHeight - 8)))
+        let remoteWidth = min(widths.remote, remoteHeight * 160 / 420)
+        let gap = (panelWidth - widths.padding * 2 - widths.side * 2 - remoteWidth) / 2
+        let leftCounts = leftLineCounts.map { max(1, $0) }
+        let rightCounts = rightLineCounts.map { max(1, $0) }
+
+        func cardHeight(_ count: Int, scale: CGFloat) -> CGFloat {
+            let title = 15 + (cardTitleSize - 15) * scale
+            let action = 14 + (primaryFontSize - 14) * scale
+            let icon = 20 + 10 * scale
+            let lineSpacing = 2 + 4 * scale
+            let verticalPadding = 3 + 9 * scale
+            let minimumHeight = 46 + 30 * scale
+            let titleRow = max(icon, title * 1.2)
+            let actionRows = CGFloat(max(0, count - 1))
+            let contentHeight = titleRow + (actionRows > 0 ? lineSpacing : 0)
+                + actionRows * (action * 1.22 + lineSpacing)
+                + verticalPadding * 2
+            return max(minimumHeight, contentHeight)
+        }
+        func columnHeight(_ counts: [Int], scale: CGFloat, spacing: CGFloat) -> CGFloat {
+            counts.reduce(CGFloat(0)) { $0 + cardHeight($1, scale: scale) }
+                + CGFloat(max(0, counts.count - 1)) * spacing
+        }
+
+        let baseCardSpacing = cardSpacing(remoteWidth: remoteWidth)
+        let cardBudget = max(1, safeHeight - 8) // reserve the map's vertical inset
+        var scale: CGFloat = 1
+        let tallestColumn = max(
+            columnHeight(leftCounts, scale: scale, spacing: baseCardSpacing),
+            columnHeight(rightCounts, scale: scale, spacing: baseCardSpacing)
+        )
+        if tallestColumn > cardBudget {
+            var low: CGFloat = 0
+            var high: CGFloat = 1
+            for _ in 0..<24 {
+                let middle = (low + high) / 2
+                let spacing = 2 + (baseCardSpacing - 2) * middle
+                let needed = max(
+                    columnHeight(leftCounts, scale: middle, spacing: spacing),
+                    columnHeight(rightCounts, scale: middle, spacing: spacing)
+                )
+                if needed <= cardBudget { low = middle } else { high = middle }
+            }
+            scale = low
+        }
+
+        let fittedSpacing = 2 + (baseCardSpacing - 2) * scale
+        let titleSize = 15 + (cardTitleSize - 15) * scale
+        let actionSize = 14 + (primaryFontSize - 14) * scale
+        let gestureSize = 12 + (secondaryFontSize - 12) * scale
+        let verticalPadding = 3 + 9 * scale
+        let minHeight = 46 + 30 * scale
+        return OverviewMetrics(
+            side: widths.side,
+            remoteWidth: remoteWidth,
+            remoteHeight: remoteHeight,
+            gap: gap,
+            padding: widths.padding,
+            cardSpacing: fittedSpacing,
+            cardVerticalPadding: verticalPadding,
+            cardHorizontalPadding: 4 + 8 * scale,
+            cardLineSpacing: 2 + 4 * scale,
+            cardMinHeight: minHeight,
+            iconSize: 20 + 10 * scale,
+            titleFontSize: titleSize,
+            actionFontSize: actionSize,
+            gestureFontSize: gestureSize,
+            estimatedColumnHeights: (
+                columnHeight(leftCounts, scale: scale, spacing: fittedSpacing),
+                columnHeight(rightCounts, scale: scale, spacing: fittedSpacing)
+            )
+        )
+    }
+
     static func centeredWidths(panelWidth: CGFloat) -> (side: CGFloat, remote: CGFloat, gap: CGFloat, padding: CGFloat) {
         // Let the map grow on a large display without making the cards
         // themselves into full-width strips. Spend surplus width on leaders.
@@ -986,20 +1090,29 @@ struct KeymapOverlayView: View {
         GeometryReader { geometry in
             let widths = KeymapOverlayLayout.centeredWidths(panelWidth: geometry.size.width)
             let compact = geometry.size.width < 850
-            VStack(spacing: compact ? 10 : 16) {
-                header(compact: compact)
+            let shortViewport = geometry.size.height < 1120
+            let verticalPadding = shortViewport ? max(8, min(16, geometry.size.height * 0.014)) : 22
+            VStack(spacing: compact ? 8 : (shortViewport ? 10 : 16)) {
+                header(compact: compact, spacing: shortViewport ? 5 : 8)
                 GeometryReader { viewport in
+                    let lineCounts = overviewLineCounts()
+                    let metrics = KeymapOverlayLayout.overviewMetrics(
+                        panelWidth: geometry.size.width,
+                        viewportHeight: viewport.size.height,
+                        leftLineCounts: lineCounts.left,
+                        rightLineCounts: lineCounts.right
+                    )
                     ScrollView {
-                        HStack(alignment: .center, spacing: widths.gap) {
-                            mappingColumn(KeymapOverlayLayout.leftButtons, spacing: KeymapOverlayLayout.cardSpacing(remoteWidth: widths.remote))
-                                .frame(width: widths.side)
+                        HStack(alignment: .center, spacing: metrics.gap) {
+                            mappingColumn(KeymapOverlayLayout.leftButtons, metrics: metrics)
+                                .frame(width: metrics.side)
                             remoteBody
-                                .frame(width: widths.remote, height: widths.remote * 420 / 160)
+                                .frame(width: metrics.remoteWidth, height: metrics.remoteHeight)
                                 .anchorPreference(key: KeymapMapAnchorPreference.self, value: .bounds) {
                                     [.remote: $0]
                                 }
-                            mappingColumn(KeymapOverlayLayout.rightButtons, spacing: KeymapOverlayLayout.cardSpacing(remoteWidth: widths.remote))
-                                .frame(width: widths.side)
+                            mappingColumn(KeymapOverlayLayout.rightButtons, metrics: metrics)
+                                .frame(width: metrics.side)
                         }
                         .overlayPreferenceValue(KeymapMapAnchorPreference.self) { anchors in
                             GeometryReader { proxy in
@@ -1030,7 +1143,7 @@ struct KeymapOverlayView: View {
                 footer(availableWidth: geometry.size.width - widths.padding * 2)
             }
             .padding(.horizontal, widths.padding)
-            .padding(.vertical, compact ? 14 : 22)
+            .padding(.vertical, verticalPadding)
             .allowsHitTesting(!session.settingsVisible)
             .accessibilityHidden(session.settingsVisible)
             .overlay {
@@ -1075,10 +1188,28 @@ struct KeymapOverlayView: View {
         }
     }
 
-    private func mappingColumn(_ buttons: [RemoteButton], spacing: CGFloat) -> some View {
-        VStack(spacing: spacing) {
+    private func overviewLineCounts() -> (left: [Int], right: [Int]) {
+        func count(for button: RemoteButton) -> Int {
+            let resolved = presentation.buttons.first(where: { $0.button == button })?.lines ?? []
+            let actionRows = max(1, resolved.count)
+            if button == .microphone {
+                return 1 + actionRows + (voice.snapshot.activeEntry == nil ? 0 : 1)
+            }
+            let disabled = ["双击", "长按"].filter { gesture in
+                !resolved.contains { $0.gesture.hasPrefix(gesture) }
+            }
+            return 1 + actionRows + (disabled.isEmpty ? 0 : 1)
+        }
+        return (
+            KeymapOverlayLayout.leftButtons.map(count(for:)),
+            KeymapOverlayLayout.rightButtons.map(count(for:))
+        )
+    }
+
+    private func mappingColumn(_ buttons: [RemoteButton], metrics: KeymapOverlayLayout.OverviewMetrics) -> some View {
+        VStack(spacing: metrics.cardSpacing) {
             ForEach(buttons) { button in
-                mappingCard(button)
+                mappingCard(button, metrics: metrics)
                     .anchorPreference(key: KeymapMapAnchorPreference.self, value: .bounds) {
                         [.card(button): $0]
                     }
@@ -1122,8 +1253,8 @@ struct KeymapOverlayView: View {
         }
     }
 
-    private func header(compact: Bool) -> some View {
-        VStack(spacing: 8) {
+    private func header(compact: Bool, spacing: CGFloat) -> some View {
+        VStack(spacing: spacing) {
             if compact {
                 HStack {
                     consoleTitle
@@ -1241,7 +1372,7 @@ struct KeymapOverlayView: View {
         }
     }
 
-    private func mappingCard(_ button: RemoteButton) -> some View {
+    private func mappingCard(_ button: RemoteButton, metrics: KeymapOverlayLayout.OverviewMetrics) -> some View {
         let selected = selectedButton == button
         let resolved = presentation.buttons.first(where: { $0.button == button })?.lines ?? []
         let lines = resolved.isEmpty
@@ -1250,27 +1381,27 @@ struct KeymapOverlayView: View {
         return Button {
             session.request(selected ? .overview : .select(button))
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: metrics.cardLineSpacing) {
                 HStack(spacing: 9) {
                     Image(systemName: symbolName(for: button))
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: metrics.gestureFontSize + 3, weight: .semibold))
                         .foregroundStyle(selected ? Color.black : KeymapConsolePalette.primary)
-                        .frame(width: 30, height: 30)
+                        .frame(width: metrics.iconSize, height: metrics.iconSize)
                         .background(selected ? KeymapConsolePalette.green : Color.white.opacity(0.14),
                                     in: RoundedRectangle(cornerRadius: 7))
                     Text(button.displayName)
-                        .font(.system(size: KeymapOverlayLayout.cardTitleSize, weight: .semibold))
+                        .font(.system(size: metrics.titleFontSize, weight: .semibold))
                     Spacer(minLength: 2)
-                    Image(systemName: "pencil").font(.system(size: 14, weight: .medium))
+                    Image(systemName: "pencil").font(.system(size: metrics.gestureFontSize, weight: .medium))
                 }
                 ForEach(lines) { line in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(line.gesture)
-                            .font(.system(size: KeymapOverlayLayout.secondaryFontSize, weight: .medium))
+                            .font(.system(size: metrics.gestureFontSize, weight: .medium))
                             .foregroundStyle(KeymapConsolePalette.secondary)
                             .fixedSize()
                         Text(line.action)
-                            .font(.system(size: KeymapOverlayLayout.primaryFontSize, weight: .medium))
+                            .font(.system(size: metrics.actionFontSize, weight: .medium))
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
@@ -1278,7 +1409,7 @@ struct KeymapOverlayView: View {
                 if button == .microphone {
                     if let active = voice.snapshot.activeEntry {
                         Text(active.displayName + " · " + active.binding.sideDescription)
-                            .font(.system(size: 15, weight: .medium))
+                            .font(.system(size: metrics.actionFontSize, weight: .medium))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
@@ -1287,13 +1418,14 @@ struct KeymapOverlayView: View {
                     }
                     if !disabled.isEmpty {
                         Text("\(disabled.joined(separator: " / ")) 未启用")
-                            .font(.system(size: 14))
+                            .font(.system(size: metrics.gestureFontSize))
                             .foregroundStyle(KeymapConsolePalette.secondary)
                     }
                 }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
+            .padding(.horizontal, metrics.cardHorizontalPadding)
+            .padding(.vertical, metrics.cardVerticalPadding)
+            .frame(maxWidth: .infinity, minHeight: metrics.cardMinHeight, alignment: .leading)
             .foregroundStyle(KeymapConsolePalette.primary)
             .background(KeymapConsolePalette.card, in: RoundedRectangle(cornerRadius: 12))
             .overlay {

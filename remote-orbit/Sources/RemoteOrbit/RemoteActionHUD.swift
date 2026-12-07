@@ -41,8 +41,8 @@ enum RemoteActionHUDState: Equatable {
 }
 
 final class RemoteActionHUD {
-    static let backgroundAlpha: CGFloat = 0.38
-    static let borderAlpha: CGFloat = 0.28
+    static let backgroundAlpha: CGFloat = 0.52
+    static let borderAlpha: CGFloat = 0.32
     static let reducedTransparencyBackgroundAlpha: CGFloat = 0.88
     static let increasedContrastBorderAlpha: CGFloat = 0.65
     static let increasedContrastBackgroundAlpha: CGFloat = 0.62
@@ -153,6 +153,7 @@ final class RemoteActionHUD {
         }
         configure(views, button: button, gesture: gesture, action: action, state: state)
         panel.setContentSize(panelSize)
+        views.container.layoutSubtreeIfNeeded()
         position(panel)
         presentPanel(panel)
 
@@ -208,7 +209,7 @@ final class RemoteActionHUD {
         title.identifier = NSUserInterfaceItemIdentifier("hud-title")
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         title.font = .systemFont(ofSize: 18, weight: .semibold)
-        title.textColor = NSColor.white.withAlphaComponent(0.96)
+        title.textColor = NSColor.white
         title.maximumNumberOfLines = 1
         title.lineBreakMode = .byTruncatingTail
         title.wantsLayer = true
@@ -231,6 +232,7 @@ final class RemoteActionHUD {
         row.spacing = 9
         row.identifier = NSUserInterfaceItemIdentifier("hud-title-row")
         row.translatesAutoresizingMaskIntoConstraints = false
+        row.setHuggingPriority(.defaultHigh, for: .horizontal)
 
         let column = NSStackView(views: [row, detail])
         column.orientation = .vertical
@@ -268,7 +270,7 @@ final class RemoteActionHUD {
         views.marker.contentTintColor = state.color
         views.title.stringValue = "\(button.displayName) · \(gesture)"
         views.detail.stringValue = "\(action) · \(state.title)"
-        views.detail.textColor = state.color.withAlphaComponent(0.92)
+        views.detail.textColor = state.color
     }
 
     private func effectiveSurfaceAlphas() -> (background: CGFloat, border: CGFloat) {
@@ -314,9 +316,9 @@ final class RemoteActionHUD {
 
     private func makeLegibilityShadow() -> NSShadow {
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.75)
-        shadow.shadowBlurRadius = 3
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.85)
+        shadow.shadowBlurRadius = 1.5
+        shadow.shadowOffset = NSSize(width: 0, height: -0.5)
         return shadow
     }
 

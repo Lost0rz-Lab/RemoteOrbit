@@ -195,6 +195,43 @@ final class KeymapOverlayTests: XCTestCase {
         XCTAssertEqual(detail.stringValue, "遥控器语音输入 · \(RemoteActionHUDState.recording.title)")
     }
 
+    func testActionHUDReusedTitleRowRemainsCenteredAfterDismissAndOverflow() throws {
+        var presentedPanels: [NSPanel] = []
+        let hud = RemoteActionHUD(
+            isEnabled: { true },
+            presentPanel: { presentedPanels.append($0) },
+            dismissPanel: { $0.orderOut(nil) }
+        )
+        func descendant(_ root: NSView, _ id: String) -> NSView? {
+            if root.identifier?.rawValue == id { return root }
+            return root.subviews.lazy.compactMap { descendant($0, id) }.first
+        }
+        let samples: [(RemoteButton, String)] = [
+            (.microphone, "按下"),
+            (.ok, "识别中"),
+            (.tv, "单击"),
+            (.volumeDown, "按下"),
+            (.ok, String(repeating: "超长标题", count: 80)),
+            (.tv, "单击"),
+        ]
+        for (button, gesture) in samples {
+            hud.show(button: button, gesture: gesture, action: "动作", state: .pending, keepsVisible: true)
+            let panel = try XCTUnwrap(presentedPanels.last)
+            let content = try XCTUnwrap(panel.contentView)
+            content.layoutSubtreeIfNeeded()
+            let row = try XCTUnwrap(descendant(content, "hud-title-row") as? NSStackView)
+            let marker = try XCTUnwrap(descendant(content, "hud-marker"))
+            let title = try XCTUnwrap(descendant(content, "hud-title"))
+            let rowRect = row.convert(row.bounds, to: content)
+            let markerRect = marker.convert(marker.bounds, to: content)
+            let titleRect = title.convert(title.bounds, to: content)
+            XCTAssertFalse(row.hasAmbiguousLayout)
+            XCTAssertEqual(rowRect.midX, content.bounds.midX, accuracy: 2)
+            XCTAssertEqual((markerRect.minX + titleRect.maxX) / 2, content.bounds.midX, accuracy: 2)
+            hud.dismiss()
+        }
+    }
+
     func testActionHUDEnabledPreferenceDefaultsTrueAndPersists() throws {
         let suite = "RemoteOrbitActionHUDPref.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -327,12 +364,26 @@ final class KeymapOverlayTests: XCTestCase {
         XCTAssertFalse(decoded.displayName.contains("短按"))
     }
 
-    func testTVLongPressDefaultsToCurrentKeymapInspection() {
+    func testBuiltInPresetsDoNotUseTVLongPressForKeymapInspection() throws {
         let profile = AppTemplatePresetLibrary.defaultKeymapInspectionProfile
 
         XCTAssertTrue(profile.isEnabled)
         XCTAssertEqual(profile.longPress, .preset(.inspectCurrentKeymap))
         XCTAssertEqual(profile.longPressBehavior, .triggerOnce)
+
+        for preset in AppTemplatePresetLibrary.all {
+            let tvProfile = preset.gestureProfiles?[.tv]
+            XCTAssertNotEqual(tvProfile?.longPress, .preset(.inspectCurrentKeymap),
+                              "\(preset.id) must not open the keymap console on TV long press")
+        }
+
+        let t3 = try XCTUnwrap(AppTemplatePresetLibrary.all.first { $0.id == "t3code.default" })
+        let t3TV = try XCTUnwrap(t3.gestureProfiles?[.tv])
+        XCTAssertEqual(t3TV.doubleTap, .preset(.t3ToggleTerminal))
+        XCTAssertTrue(t3TV.doubleTapEnabled)
+        XCTAssertNil(t3TV.longPress)
+        XCTAssertEqual(t3TV.longPressBehavior, .none)
+        XCTAssertFalse(t3TV.longPressEnabled)
     }
 
     func testPanelOccupiesCenteredEightyPercentOfUsableScreen() {
@@ -518,6 +569,38 @@ final class KeymapOverlayTests: XCTestCase {
             XCTAssertGreaterThan(widths.side, 0)
             XCTAssertEqual(widths.side * 2 + widths.remote + widths.gap * 2 + widths.padding * 2,
                            panelWidth, accuracy: 0.01)
+        }
+    }
+
+    func testOverviewMetricsFitRemoteAndCardsAcrossDisplaySizes() {
+        let displays: [(CGFloat, CGFloat)] = [
+            (1440, 900), (1512, 982), (1920, 1080), (2560, 1440), (2880, 1800),
+        ]
+        let lineCounts = Array(repeating: 3, count: 6)
+        for (screenWidth, screenHeight) in displays {
+            let panelWidth = screenWidth * 0.8
+            let panelHeight = screenHeight * 0.8
+            // Reserve representative room for the title, app/scope controls,
+            // runtime status footer, and compact outer padding.
+            let viewportHeight = panelHeight - 270
+            let metrics = KeymapOverlayLayout.overviewMetrics(
+                panelWidth: panelWidth,
+                viewportHeight: viewportHeight,
+                leftLineCounts: lineCounts,
+                rightLineCounts: lineCounts
+            )
+            XCTAssertLessThanOrEqual(metrics.remoteHeight, viewportHeight,
+                                     "remote overflow at \(screenWidth)×\(screenHeight)")
+            XCTAssertLessThanOrEqual(metrics.estimatedColumnHeights.left + 8, viewportHeight + 0.01,
+                                     "left cards overflow at \(screenWidth)×\(screenHeight)")
+            XCTAssertLessThanOrEqual(metrics.estimatedColumnHeights.right + 8, viewportHeight + 0.01,
+                                     "right cards overflow at \(screenWidth)×\(screenHeight)")
+            XCTAssertEqual(metrics.side * 2 + metrics.remoteWidth + metrics.gap * 2 + metrics.padding * 2,
+                           panelWidth, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(metrics.titleFontSize, 15)
+            XCTAssertGreaterThanOrEqual(metrics.actionFontSize, 14)
+            XCTAssertGreaterThanOrEqual(metrics.gestureFontSize, 12)
+            XCTAssertEqual(metrics.remoteWidth / metrics.remoteHeight, 160 / 420, accuracy: 0.001)
         }
     }
 
