@@ -551,6 +551,23 @@ enum DiagnosticEventCatalog {
                 "current_process_id": .unsignedInteger,
             ]
         ),
+        "system.secure_input.transition": DiagnosticEventDefinition(
+            subsystem: "system.secure_input",
+            category: "transition",
+            severity: .warning,
+            sourceComponent: "secure_input_observer",
+            payloadFields: [
+                "active": .boolean,
+                "previous_active": .boolean,
+                "owner_process_id": .unsignedInteger,
+                "owner_bundle_identifier": .string,
+                "owner_name": .string,
+                "frontmost_bundle_identifier": .string,
+                "frontmost_process_id": .unsignedInteger,
+                "trigger": .string,
+                "duration_ms": .unsignedInteger,
+            ]
+        ),
         "voice.session.summary": DiagnosticEventDefinition(
             subsystem: "voice.session",
             category: "summary",

@@ -4,8 +4,28 @@ import AppKit
 import Carbon.HIToolbox
 import CoreAudio
 import CryptoKit
+import Darwin
 import Foundation
 import IOKit
+
+struct SecureEventInputSnapshot: Equatable {
+    let isEnabled: Bool
+    let ownerPID: pid_t?
+    let ownerBundleIdentifier: String?
+    let ownerName: String?
+
+    var ownerSummary: String? {
+        guard isEnabled else { return nil }
+        guard let ownerPID else { return "已开启（未知进程）" }
+        if let ownerName = ownerName?.trimmingCharacters(in: .whitespacesAndNewlines), !ownerName.isEmpty {
+            return "\(ownerName) (PID \(ownerPID))"
+        }
+        if let bundle = ownerBundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty {
+            return "\(bundle) (PID \(ownerPID))"
+        }
+        return "PID \(ownerPID)"
+    }
+}
 
 enum SecureEventInputDiagnostics {
     static var isSecureEventInputEnabled: Bool {
@@ -13,6 +33,49 @@ enum SecureEventInputDiagnostics {
     }
 
     static var secureInputOwnerPID: pid_t? {
+        currentSnapshot().ownerPID
+    }
+
+    static func currentSnapshot() -> SecureEventInputSnapshot {
+        guard IsSecureEventInputEnabled() else {
+            return SecureEventInputSnapshot(
+                isEnabled: false,
+                ownerPID: nil,
+                ownerBundleIdentifier: nil,
+                ownerName: nil
+            )
+        }
+        let pid = registrySecureInputOwnerPID()
+        guard let pid else {
+            return SecureEventInputSnapshot(
+                isEnabled: true,
+                ownerPID: nil,
+                ownerBundleIdentifier: nil,
+                ownerName: nil
+            )
+        }
+        let application = NSRunningApplication(processIdentifier: pid)
+        let bundleIdentifier = application?.bundleIdentifier
+        var name = application?.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name?.isEmpty != false {
+            var buffer = [CChar](repeating: 0, count: 256)
+            let result = buffer.withUnsafeMutableBufferPointer { buffer in
+                proc_name(pid, buffer.baseAddress, UInt32(buffer.count))
+            }
+            if result > 0 {
+                let processName = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+                name = processName.isEmpty ? nil : processName
+            }
+        }
+        return SecureEventInputSnapshot(
+            isEnabled: true,
+            ownerPID: pid,
+            ownerBundleIdentifier: bundleIdentifier,
+            ownerName: name
+        )
+    }
+
+    private static func registrySecureInputOwnerPID() -> pid_t? {
         let root = IORegistryGetRootEntry(kIOMainPortDefault)
         guard root != IO_OBJECT_NULL else { return nil }
         defer { IOObjectRelease(root) }
@@ -36,22 +99,7 @@ enum SecureEventInputDiagnostics {
     }
 
     static var secureInputOwnerSummary: String? {
-        guard isSecureEventInputEnabled else { return nil }
-        guard let pid = secureInputOwnerPID else {
-            return "已开启（未知进程）"
-        }
-        let appName: String? = {
-            guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
-            if let localized = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !localized.isEmpty {
-                return localized
-            }
-            return app.bundleIdentifier
-        }()
-        if let appName {
-            return "\(appName) (PID \(pid))"
-        }
-        return "PID \(pid)"
+        currentSnapshot().ownerSummary
     }
 }
 

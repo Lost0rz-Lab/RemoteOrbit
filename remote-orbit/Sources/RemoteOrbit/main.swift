@@ -4492,6 +4492,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         FrontmostApplicationDiagnosticsLifecycle {
             FrontmostApplicationDiagnosticsObserver()
         }
+    private lazy var secureEventInputDiagnosticsLifecycle =
+        SecureEventInputDiagnosticsLifecycle { [weak self] in
+            SecureEventInputDiagnosticsObserver(
+                onTransition: { [weak self] _ in
+                    DispatchQueue.main.async { self?.updateStatus() }
+                }
+            )
+        }
     private var diagnosticsRuntimeObserverRegistered = false
     private let ble = BLEBridge()
     private let mappingStore = MappingStore()
@@ -5678,9 +5686,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             guard !hidMonitor.isButtonDown(.microphone),
                   !secureInputBLEVoicePressActive,
-                  !voicePress.hasVoiceKeyHeldForReconfiguration,
-                  isSecureEventInputActive() || (!RuntimeEnvironment.isRunningTests && !hidMonitor.isRunning) else {
+                  !voicePress.hasVoiceKeyHeldForReconfiguration else {
                 return
+            }
+            let secureInputActive = isSecureEventInputActive()
+            guard secureInputActive || (!RuntimeEnvironment.isRunningTests && !hidMonitor.isRunning) else {
+                return
+            }
+            if secureInputActive {
+                secureEventInputDiagnosticsLifecycle.recordBLEFallback()
             }
             let alreadyDown = isBLEFallbackHardwareTriggerAlreadyDown()
             secureInputBLEVoicePressActive = true
@@ -5926,6 +5940,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DiagnosticsRuntimeGate.shared.observe { [weak self] enabled in
             guard let self, self.diagnosticsRuntimeObserverRegistered else { return }
             self.frontmostApplicationDiagnosticsLifecycle.setEnabled(enabled)
+            self.secureEventInputDiagnosticsLifecycle.setEnabled(enabled)
         }
         let appVersion = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleShortVersionString"
@@ -6705,6 +6720,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let monitoring = HIDMonitor.isInputMonitoringGranted
         let accessibility = KeyInjector.isAccessibilityTrusted
         let secure = isSecureEventInputActive()
+        let secureOwnerSummary = secure ? SecureEventInputDiagnostics.currentSnapshot().ownerSummary : nil
         let voiceLocked = voiceTriggerRuntimeLocked || voiceShortcutReadOnlyReason != nil
         return [
             .init(id: "hid", title: "遥控器 HID", detail: hidConnected ? "已连接" : "未连接",
@@ -6717,7 +6733,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   level: monitoring ? .ready : .problem),
             .init(id: "accessibility", title: "辅助功能", detail: accessibility ? "已授权" : "需授权",
                   level: accessibility ? .ready : .problem),
-            .init(id: "secure", title: "安全输入", detail: secure ? "激活 · 普通按键受限" : "未激活",
+            .init(id: "secure", title: "安全输入", detail: SecureEventInputStatusFormatter.keymapDetail(
+                isActive: secure,
+                ownerSummary: secureOwnerSummary
+            ),
                   level: secure ? .warning : .ready),
             .init(id: "voice", title: "语音配置", detail: voiceLocked ? "运行时锁定" : (voiceTriggerReconfigurationInProgress ? "切换中" : "可配置"),
                   level: voiceLocked ? .problem : (voiceTriggerReconfigurationInProgress ? .standby : .ready))
@@ -6902,8 +6921,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let remoteTitle: String
         let remoteColor: NSColor
-        if hidConnected && isSecureEventInputActive() {
-            remoteTitle = "遥控器 · HID 已连接（安全输入激活，语音可用）"
+        let secureInputActive = isSecureEventInputActive()
+        if hidConnected && secureInputActive {
+            remoteTitle = SecureEventInputStatusFormatter.menuBarTitle(
+                ownerSummary: SecureEventInputDiagnostics.currentSnapshot().ownerSummary
+            )
             remoteColor = .systemOrange
         } else if hidConnected {
             remoteTitle = "遥控器 · HID 已连接"
@@ -6990,6 +7012,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voiceReceiverReadinessMonitor.deactivate()
         diagnosticsRuntimeObserverRegistered = false
         frontmostApplicationDiagnosticsLifecycle.stop()
+        secureEventInputDiagnosticsLifecycle.stop()
         stopRecordingStatusPulse()
         voiceFocusSafetyWorkItem?.cancel()
         voiceFocusSafetyWorkItem = nil
