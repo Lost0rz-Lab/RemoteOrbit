@@ -128,7 +128,10 @@ final class SecureEventInputDiagnosticsTests: XCTestCase {
     func testSnapshotOwnerSummaryRules() {
         XCTAssertNil(snapshot(false, pid: 1, name: "Name").ownerSummary)
         XCTAssertEqual(snapshot(true).ownerSummary, "已开启（未知进程）")
+        XCTAssertNil(snapshot(true).identifiedOwnerSummary)
+        XCTAssertNil(snapshot(false, pid: 1, name: "Name").identifiedOwnerSummary)
         XCTAssertEqual(snapshot(true, pid: 10, name: " App ").ownerSummary, "App (PID 10)")
+        XCTAssertEqual(snapshot(true, pid: 10, name: " App ").identifiedOwnerSummary, "App (PID 10)")
         XCTAssertEqual(snapshot(true, pid: 10, bundle: "com.example.app").ownerSummary, "com.example.app (PID 10)")
         XCTAssertEqual(snapshot(true, pid: 10).ownerSummary, "PID 10")
     }
@@ -146,12 +149,15 @@ final class SecureEventInputDiagnosticsTests: XCTestCase {
             observer = created
             return created
         }
+        defer { lifecycle.stop() }
         DiagnosticsRuntimeGate.shared.configureForTesting(loggingEnabled: false)
         lifecycle.setEnabled(false)
         XCTAssertEqual(lifecycle.activeObserverCountForTesting, 0)
         XCTAssertNil(observer)
 
-        DiagnosticsRuntimeGate.shared.observe { lifecycle.setEnabled($0) }
+        DiagnosticsRuntimeGate.shared.observe { [weak lifecycle] enabled in
+            lifecycle?.setEnabled(enabled)
+        }
         XCTAssertEqual(lifecycle.activeObserverCountForTesting, 0)
         DiagnosticsRuntimeGate.shared.configureForTesting(loggingEnabled: true)
         XCTAssertEqual(lifecycle.activeObserverCountForTesting, 1)
@@ -167,6 +173,7 @@ final class SecureEventInputDiagnosticsTests: XCTestCase {
         XCTAssertEqual(observer?.observerTokenCountForTesting, 0)
         lifecycle.stop()
         XCTAssertEqual(observer?.timerCountForTesting, 0)
+        XCTAssertEqual(lifecycle.activeObserverCountForTesting, 0)
     }
 
     func testStatusFormattersWithAndWithoutOwnerSummary() {

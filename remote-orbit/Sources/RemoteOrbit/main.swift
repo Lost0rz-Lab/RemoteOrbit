@@ -6720,7 +6720,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let monitoring = HIDMonitor.isInputMonitoringGranted
         let accessibility = KeyInjector.isAccessibilityTrusted
         let secure = isSecureEventInputActive()
-        let secureOwnerSummary = secure ? SecureEventInputDiagnostics.currentSnapshot().ownerSummary : nil
+        let secureOwnerSummary = secure ? SecureEventInputDiagnostics.currentSnapshot().identifiedOwnerSummary : nil
         let voiceLocked = voiceTriggerRuntimeLocked || voiceShortcutReadOnlyReason != nil
         return [
             .init(id: "hid", title: "遥控器 HID", detail: hidConnected ? "已连接" : "未连接",
@@ -6924,7 +6924,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let secureInputActive = isSecureEventInputActive()
         if hidConnected && secureInputActive {
             remoteTitle = SecureEventInputStatusFormatter.menuBarTitle(
-                ownerSummary: SecureEventInputDiagnostics.currentSnapshot().ownerSummary
+                ownerSummary: SecureEventInputDiagnostics.currentSnapshot().identifiedOwnerSummary
             )
             remoteColor = .systemOrange
         } else if hidConnected {

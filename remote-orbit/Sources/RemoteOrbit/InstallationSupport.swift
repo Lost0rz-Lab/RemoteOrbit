@@ -16,7 +16,12 @@ struct SecureEventInputSnapshot: Equatable {
 
     var ownerSummary: String? {
         guard isEnabled else { return nil }
-        guard let ownerPID else { return "已开启（未知进程）" }
+        guard ownerPID != nil else { return "已开启（未知进程）" }
+        return identifiedOwnerSummary
+    }
+
+    var identifiedOwnerSummary: String? {
+        guard isEnabled, let ownerPID else { return nil }
         if let ownerName = ownerName?.trimmingCharacters(in: .whitespacesAndNewlines), !ownerName.isEmpty {
             return "\(ownerName) (PID \(ownerPID))"
         }
@@ -60,7 +65,7 @@ enum SecureEventInputDiagnostics {
         if name?.isEmpty != false {
             var buffer = [CChar](repeating: 0, count: 256)
             let result = buffer.withUnsafeMutableBufferPointer { buffer in
-                proc_name(pid, buffer.baseAddress, UInt32(buffer.count))
+                proc_name(pid, buffer.baseAddress, UInt32(buffer.count - 1))
             }
             if result > 0 {
                 let processName = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
