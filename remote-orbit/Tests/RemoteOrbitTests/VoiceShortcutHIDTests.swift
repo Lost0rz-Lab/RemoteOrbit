@@ -1,10 +1,49 @@
 import CryptoKit
+import CoreGraphics
+import Carbon.HIToolbox
 import XCTest
 @testable import RemoteOrbit
 import RemoteOrbitHIDBridge
 import RemoteOrbitHIDHelper
 
 final class VoiceShortcutHIDTests: XCTestCase {
+    func testResolvedPhysicalModifiersControlVoiceHIDConflictAdmission() {
+        let tracker = PhysicalModifierStateTracker()
+        tracker.beginObservation(seed: [])
+        let commandFlags = CGEventFlags.maskCommand.rawValue
+        let leftDevice = UInt64(NX_DEVICELCMDKEYMASK)
+        let syntheticResidue = tracker.effectivePhysicalModifierKeyCodes(
+            hidKeyState: [55], hidFlags: commandFlags, tapActive: true,
+            secureEventInputActive: false
+        )
+        for binding: [UInt16] in [[54, 58], [55, 58]] {
+            let provider = FakeVoiceShortcutHIDProvider()
+            let owner = VoiceShortcutHIDSessionOwner(
+                provider: provider,
+                physicalModifierKeyCodesProvider: { syntheticResidue }
+            )
+            XCTAssertEqual(begin(owner, UUID(), binding), .accepted)
+        }
+
+        tracker.observe(keyCode: 55, flags: commandFlags | leftDevice, sourcePID: 0, synthetic: false)
+        let genuinelyHeld = tracker.effectivePhysicalModifierKeyCodes(
+            hidKeyState: [55], hidFlags: commandFlags | leftDevice, tapActive: true,
+            secureEventInputActive: false
+        )
+        let conflictProvider = FakeVoiceShortcutHIDProvider()
+        let conflictOwner = VoiceShortcutHIDSessionOwner(
+            provider: conflictProvider,
+            physicalModifierKeyCodesProvider: { genuinelyHeld }
+        )
+        XCTAssertEqual(begin(conflictOwner, UUID(), [55, 58]), .rejected(.physicalModifierConflict))
+
+        let missedUpFailSafe = tracker.effectivePhysicalModifierKeyCodes(
+            hidKeyState: [], hidFlags: commandFlags | leftDevice, tapActive: true,
+            secureEventInputActive: false
+        )
+        XCTAssertTrue(missedUpFailSafe.isEmpty)
+    }
+
     func testModifierCombinationsEncodeCompleteUpstreamReportAndNeutralRelease() throws {
         let left = try VoiceShortcutHIDReportEncoder.encode(modifierKeyCodes: [55, 58])
         XCTAssertEqual(left.modifierBitmap, 0x0C)

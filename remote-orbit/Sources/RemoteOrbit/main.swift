@@ -556,6 +556,7 @@ final class VoicePressCoordinator {
     /// they accept a new activation shortcut. Keep candidate PCM pre-roll recording
     /// across this brief window, and defer only the next shortcut key-down edge.
     static let defaultPostShortcutReleaseQuietInterval: TimeInterval = 0.55
+    static let defaultMinimumVoiceShortcutHoldDuration: TimeInterval = 0.55
     private var mode: State = .idle
     private var longOnlyCandidateTimer: VoicePressCandidateTimer?
     private var receiverQuietGateTimer: VoicePressCandidateTimer?
@@ -563,6 +564,11 @@ final class VoicePressCoordinator {
     private let candidateTimerFactory:
         (TimeInterval, @escaping () -> Void) -> VoicePressCandidateTimer
     private let postShortcutReleaseQuietInterval: TimeInterval
+    private let minimumVoiceShortcutHoldDuration: TimeInterval
+    private var minimumVoiceShortcutHoldTimer: VoicePressCandidateTimer?
+    private var earlyVirtualHIDReleaseTimer: VoicePressCandidateTimer?
+    private var earlyVirtualHIDReleaseSessionID: UUID?
+    private var virtualHIDShortcutDownUptimes: [UUID: TimeInterval] = [:]
     private let uptimeProvider: () -> TimeInterval
     private var lastShortcutReleaseCompletedUptime: TimeInterval?
     private var remoteStreaming = false
@@ -599,6 +605,7 @@ final class VoicePressCoordinator {
     private var directSessionUsesVirtualHID = false
     private let diagnosticLogger: VoiceDiagnosticLogger?
     private var gesturePhysicalDownUptime: TimeInterval?
+    private var directShortcutDownUptime: TimeInterval?
 
     init(
         optionTrigger: VoiceOptionTrigger = .shared,
@@ -608,6 +615,9 @@ final class VoicePressCoordinator {
         postShortcutReleaseQuietInterval: TimeInterval = RuntimeEnvironment.isRunningTests
             ? 0
             : VoicePressCoordinator.defaultPostShortcutReleaseQuietInterval,
+        minimumVoiceShortcutHoldDuration: TimeInterval = RuntimeEnvironment.isRunningTests
+            ? 0
+            : VoicePressCoordinator.defaultMinimumVoiceShortcutHoldDuration,
         uptimeProvider: @escaping () -> TimeInterval = {
             ProcessInfo.processInfo.systemUptime
         },
@@ -620,6 +630,7 @@ final class VoicePressCoordinator {
         self.virtualHIDSessionOwner = virtualHIDSessionOwner
         self.diagnosticLogger = diagnosticLogger
         self.postShortcutReleaseQuietInterval = max(0, postShortcutReleaseQuietInterval)
+        self.minimumVoiceShortcutHoldDuration = max(0, minimumVoiceShortcutHoldDuration)
         self.uptimeProvider = uptimeProvider
         self.candidateTimerFactory = candidateTimerFactory
         if let diagnosticLogger {
@@ -796,6 +807,8 @@ final class VoicePressCoordinator {
             || deferredRepressWaitReason != nil
             || gestureID != nil
             || directSession
+            || minimumVoiceShortcutHoldTimer != nil
+            || earlyVirtualHIDReleaseTimer != nil
             || (directOutputDrainRequested && !directOutputDrained)
             || pendingDirectHardwareRepressAwaitingOldUp
             || pendingDirectHardwareRepressOldSessionID != nil
@@ -1207,6 +1220,7 @@ final class VoicePressCoordinator {
         current.promotingPendingHardwareRepress = promotingPendingHardwareRepress
         current.routePreparedBeforeVirtualHID = true
         longOnlyCandidate = current
+        virtualHIDShortcutDownUptimes[candidate.sessionID] = uptimeProvider()
         virtualHIDSessionOwner.begin(
             sessionID: candidate.sessionID,
             binding: candidate.profile.binding,
@@ -1233,6 +1247,7 @@ final class VoicePressCoordinator {
             if admission == .accepted {
                 virtualHIDSessionOwner?.end(sessionID: sessionID) { _ in }
             }
+            virtualHIDShortcutDownUptimes.removeValue(forKey: sessionID)
             releaseRemoteInputLeaseIfUnowned()
             return
         }
@@ -1241,6 +1256,7 @@ final class VoicePressCoordinator {
         longOnlyCandidateTimer = nil
 
         guard admission == .accepted else {
+            virtualHIDShortcutDownUptimes.removeValue(forKey: sessionID)
             if case let .rejected(error) = admission {
                 logAdmissionDecision(
                     sessionID: candidate.sessionID,
@@ -1276,9 +1292,22 @@ final class VoicePressCoordinator {
                 deferredRepressWaitReason = nil
                 clearPendingDirectHardwareRepressState()
             }
-            virtualHIDSessionOwner.end(sessionID: sessionID) { [weak virtualHIDSessionOwner] neutralQueued in
-                if !neutralQueued {
-                    virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in }
+            let downUptime = virtualHIDShortcutDownUptimes.removeValue(forKey: sessionID)
+                ?? uptimeProvider()
+            let remaining = minimumVoiceShortcutHoldDuration - max(0, uptimeProvider() - downUptime)
+            if remaining > 0.001 {
+                earlyVirtualHIDReleaseSessionID = sessionID
+                earlyVirtualHIDReleaseTimer?.cancel()
+                earlyVirtualHIDReleaseTimer = candidateTimerFactory(
+                    remaining
+                ) { [weak self] in
+                    self?.releaseEarlyVirtualHIDSession(sessionID: sessionID)
+                }
+            } else {
+                virtualHIDSessionOwner.end(sessionID: sessionID) { [weak virtualHIDSessionOwner] neutralQueued in
+                    if !neutralQueued {
+                        virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in }
+                    }
                 }
             }
             finishFailedLongOnlyCandidate(candidate, abortVirtualHID: false)
@@ -1323,6 +1352,16 @@ final class VoicePressCoordinator {
         )
         if !candidate.isStillHeld {
             _ = finishDirectVoicePressRelease()
+        }
+    }
+
+    private func releaseEarlyVirtualHIDSession(sessionID: UUID) {
+        guard earlyVirtualHIDReleaseSessionID == sessionID,
+              let virtualHIDSessionOwner else { return }
+        earlyVirtualHIDReleaseTimer = nil
+        earlyVirtualHIDReleaseSessionID = nil
+        virtualHIDSessionOwner.end(sessionID: sessionID) { [weak virtualHIDSessionOwner] neutralQueued in
+            if !neutralQueued { virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in } }
         }
     }
 
@@ -1546,7 +1585,9 @@ final class VoicePressCoordinator {
         if !routeAlreadyPrepared {
             prepareRemoteRouteAndAcquireInputLease()
         }
+        var shortcutDownUptime: TimeInterval?
         if profile.binding.usesVoiceShortcutEmitter, !virtualHIDTriggerAlreadyStarted {
+            shortcutDownUptime = uptimeProvider()
             let beginResult = voiceShortcutEmitter.begin(
                 sessionID: sessionID,
                 entryID: profile.id,
@@ -1575,6 +1616,11 @@ final class VoicePressCoordinator {
 
         directSession = true
         directSessionUsesVirtualHID = virtualHIDTriggerAlreadyStarted
+        directShortcutDownUptime = profile.binding.usesVoiceShortcutEmitter
+            ? (virtualHIDTriggerAlreadyStarted
+                ? (virtualHIDShortcutDownUptimes.removeValue(forKey: sessionID) ?? uptimeProvider())
+                : (shortcutDownUptime ?? uptimeProvider()))
+            : nil
         capturedVoiceProfile = profile
         directPhysicalUp = false
         directTransportStopObserved = false
@@ -1737,49 +1783,31 @@ final class VoicePressCoordinator {
                     "voice_session_state": "draining"
                 ]) { _, new in new }
             )
-            if self.usesHardwareOptionPath {
-                self.onHardwareOptionGateOutputDrained?(sessionID)
-            } else if self.capturedVoiceProfile?.triggerKey != nil {
-                if self.physicalTriggerSuppressionActive {
-                    self.onHardwareOptionGateOutputDrained?(sessionID)
-                }
-                _ = self.syntheticOptionTrigger.sendUp(sessionID: sessionID)
-            } else if self.capturedVoiceProfile?.binding.usesVoiceShortcutEmitter == true {
-                if self.directSessionUsesVirtualHID {
-                    self.virtualHIDSessionOwner?.end(sessionID: sessionID) { [weak self] neutralQueued in
-                        DispatchQueue.main.async {
-                            guard let self,
-                                  self.directSession,
-                                  self.gestureID == sessionID else { return }
-                            if neutralQueued {
-                                self.completeDirectVoiceSession(sessionID: sessionID)
-                            } else {
-                                self.diagnosticLogger?.log(
-                                    category: "voice",
-                                    event: "VIRTUAL_HID_NEUTRAL_RELEASE_UNRESOLVED",
-                                    gestureID: sessionID,
-                                    fields: ["voice_session_state": "draining"]
-                                )
-                                self.virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in }
-                                self.completeDirectVoiceSession(sessionID: sessionID)
-                            }
-                        }
+            if self.minimumVoiceShortcutHoldDuration > 0,
+               self.capturedVoiceProfile?.binding.usesVoiceShortcutEmitter == true,
+               let downUptime = self.directShortcutDownUptime {
+                let elapsed = max(0, self.uptimeProvider() - downUptime)
+                let remaining = self.minimumVoiceShortcutHoldDuration - elapsed
+                if remaining > 0.001 {
+                    self.diagnosticLogger?.log(
+                        category: "voice",
+                        event: "VOICE_SHORTCUT_MIN_HOLD_DEFERRED",
+                        gestureID: sessionID,
+                        fields: [
+                            "elapsed_ms": Int((elapsed * 1_000).rounded()),
+                            "target_ms": Int((self.minimumVoiceShortcutHoldDuration * 1_000).rounded()),
+                            "delay_ms": Int((remaining * 1_000).rounded()),
+                        ]
+                    )
+                    self.minimumVoiceShortcutHoldTimer?.cancel()
+                    self.minimumVoiceShortcutHoldTimer = self.candidateTimerFactory(remaining) { [weak self] in
+                        self?.minimumVoiceShortcutHoldTimer = nil
+                        self?.releaseDrainedDirectShortcut(sessionID: sessionID)
                     }
-                } else {
-                    _ = self.voiceShortcutEmitter.end(sessionID: sessionID)
-                    self.completeDirectVoiceSession(sessionID: sessionID)
+                    return
                 }
-            } else {
-                _ = self.syntheticOptionTrigger.abort(sessionID: sessionID)
             }
-            if self.capturedVoiceProfile?.binding.usesVoiceShortcutEmitter == true {
-                VoiceTimingLogger.mark("VOICE_SHORTCUT_UP_REQUESTED", sessionID: sessionID)
-            } else {
-                VoiceTimingLogger.mark("OPTION_UP_REQUESTED", sessionID: sessionID)
-            }
-            if !self.directSessionUsesVirtualHID {
-                self.completeDirectVoiceSession(sessionID: sessionID)
-            }
+            self.releaseDrainedDirectShortcut(sessionID: sessionID)
         }
 
         if let onRemoteOutputDrain {
@@ -1787,6 +1815,50 @@ final class VoicePressCoordinator {
         } else {
             completion()
         }
+    }
+
+    private func releaseDrainedDirectShortcut(sessionID: UUID) {
+        guard directSession, gestureID == sessionID, directOutputDrained else { return }
+        if usesHardwareOptionPath {
+            onHardwareOptionGateOutputDrained?(sessionID)
+        } else if capturedVoiceProfile?.triggerKey != nil {
+            if physicalTriggerSuppressionActive {
+                onHardwareOptionGateOutputDrained?(sessionID)
+            }
+            _ = syntheticOptionTrigger.sendUp(sessionID: sessionID)
+        } else if capturedVoiceProfile?.binding.usesVoiceShortcutEmitter == true {
+            if directSessionUsesVirtualHID {
+                virtualHIDSessionOwner?.end(sessionID: sessionID) { [weak self] neutralQueued in
+                    DispatchQueue.main.async {
+                        guard let self,
+                              self.directSession,
+                              self.gestureID == sessionID else { return }
+                        if neutralQueued {
+                            self.completeDirectVoiceSession(sessionID: sessionID)
+                        } else {
+                            self.diagnosticLogger?.log(
+                                category: "voice",
+                                event: "VIRTUAL_HID_NEUTRAL_RELEASE_UNRESOLVED",
+                                gestureID: sessionID,
+                                fields: ["voice_session_state": "draining"]
+                            )
+                            self.virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in }
+                            self.completeDirectVoiceSession(sessionID: sessionID)
+                        }
+                    }
+                }
+            } else {
+                _ = voiceShortcutEmitter.end(sessionID: sessionID)
+            }
+        } else {
+            _ = syntheticOptionTrigger.abort(sessionID: sessionID)
+        }
+        if capturedVoiceProfile?.binding.usesVoiceShortcutEmitter == true {
+            VoiceTimingLogger.mark("VOICE_SHORTCUT_UP_REQUESTED", sessionID: sessionID)
+        } else {
+            VoiceTimingLogger.mark("OPTION_UP_REQUESTED", sessionID: sessionID)
+        }
+        if !directSessionUsesVirtualHID { completeDirectVoiceSession(sessionID: sessionID) }
     }
 
     private func completeDirectVoiceSession(sessionID: UUID) {
@@ -1802,6 +1874,9 @@ final class VoicePressCoordinator {
         directOutputDrainRequested = false
         directOutputDrained = false
         directSessionUsesVirtualHID = false
+        minimumVoiceShortcutHoldTimer?.cancel()
+        minimumVoiceShortcutHoldTimer = nil
+        directShortcutDownUptime = nil
         capturedVoiceProfile = nil
         remoteStreaming = false
         remoteAudioAvailable = false
@@ -2168,7 +2243,18 @@ final class VoicePressCoordinator {
         _ = cancelLongOnlyCandidate(reason: "stop")
         receiverQuietGateTimer?.cancel()
         receiverQuietGateTimer = nil
+        if let sessionID = earlyVirtualHIDReleaseSessionID {
+            earlyVirtualHIDReleaseTimer?.cancel()
+            earlyVirtualHIDReleaseTimer = nil
+            earlyVirtualHIDReleaseSessionID = nil
+            virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in }
+        }
         if directSession, let sessionID = gestureID {
+            if minimumVoiceShortcutHoldTimer != nil {
+                minimumVoiceShortcutHoldTimer?.cancel()
+                minimumVoiceShortcutHoldTimer = nil
+                if directOutputDrained { releaseDrainedDirectShortcut(sessionID: sessionID) }
+            }
             if !directPhysicalUp {
                 _ = finishDirectVoicePressRelease()
             }
@@ -4016,6 +4102,14 @@ final class VoiceKeyFilter {
 
             // 跳过 App 自身合成的事件（防止递归拦截）
             let userData = event.getIntegerValueField(.eventSourceUserData)
+            if type == .flagsChanged {
+                PhysicalModifierStateTracker.shared.observe(
+                    keyCode: UInt16(keyCode),
+                    flags: event.flags.rawValue,
+                    sourcePID: event.getIntegerValueField(.eventSourceUnixProcessID),
+                    synthetic: userData == Key.syntheticMarker
+                )
+            }
             if userData == Key.syntheticMarker {
                 filter.logMappedTriggerEvent(
                     keyCode: keyCode,
@@ -4255,8 +4349,15 @@ final class VoiceKeyFilter {
         }
         guard tapResourceLifecycle.isReadyForEventDelivery else {
             _ = tapResourceLifecycle.removeAndVerifyAbsence()
+            PhysicalModifierStateTracker.shared.endObservation()
             throw FilterError.tapCreationFailed
         }
+        let hidFlags = CGEventSource.flagsState(.hidSystemState).rawValue
+        let seed = PhysicalModifierStateTracker.shared.seedFromHIDState(
+            keyState: { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) },
+            flags: hidFlags
+        )
+        PhysicalModifierStateTracker.shared.beginObservation(seed: seed)
         print("[FILTER] tap enabled; voice key 0x60 (F5) is suppressed; HID mapping supplies physical Option, with synthetic fallback")
     }
 
@@ -4311,6 +4412,12 @@ final class VoiceKeyFilter {
             }
 
             if tapResourceLifecycle.isReadyForEventDelivery {
+                let hidFlags = CGEventSource.flagsState(.hidSystemState).rawValue
+                let seed = PhysicalModifierStateTracker.shared.seedFromHIDState(
+                    keyState: { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) },
+                    flags: hidFlags
+                )
+                PhysicalModifierStateTracker.shared.beginObservation(seed: seed)
                 return .recreated(attempts: attempt)
             }
 
@@ -4328,6 +4435,7 @@ final class VoiceKeyFilter {
 #endif
 
     func stop() {
+        PhysicalModifierStateTracker.shared.endObservation()
         if let gestureID = optionGate.activeSessionID {
             cancelDeferredOption(gestureID: gestureID, reason: "stop")
         }
@@ -4568,7 +4676,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 : VoiceShortcutHIDSessionOwner(
                     provider: VoiceShortcutHIDUnixSocketProvider.shared,
                     physicalModifierKeyCodesProvider: {
-                        VoiceShortcutEmitter.currentPhysicalModifierKeyCodes()
+                        effectivePhysicalModifierKeyCodes()
                     }
                 ),
             diagnosticLogger: .shared

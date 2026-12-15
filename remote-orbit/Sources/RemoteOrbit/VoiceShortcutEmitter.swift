@@ -1,5 +1,122 @@
 import CoreGraphics
 import Foundation
+
+/// Separates genuine hardware modifier edges from synthetic CGEvent state
+/// left behind by apps that post device-less modifier flags.
+final class PhysicalModifierStateTracker {
+    static let shared = PhysicalModifierStateTracker()
+
+    private let lock = NSLock()
+    private var held: Set<UInt16> = []
+    private var observing = false
+
+    var isObserving: Bool { lock.withLock { observing } }
+    var trackedModifiers: Set<UInt16> { lock.withLock { held } }
+
+    func beginObservation(seed: Set<UInt16>) {
+        lock.withLock {
+            held = seed
+            observing = true
+        }
+    }
+
+    func endObservation() { lock.withLock { observing = false } }
+
+    func observe(keyCode: UInt16, flags: UInt64, sourcePID: Int64, synthetic: Bool) {
+        guard sourcePID == 0, !synthetic, Self.deviceMask(for: keyCode) != nil else { return }
+        lock.withLock {
+            guard observing else { return }
+            let family = Self.familyMask(for: keyCode)!
+            if flags & family == 0 {
+                held.subtract(Self.familyKeys(for: keyCode))
+                return
+            }
+            if flags & Self.deviceMask(for: keyCode)! != 0 {
+                held.insert(keyCode)
+            } else {
+                held.remove(keyCode)
+            }
+        }
+    }
+
+    func seedFromHIDState(
+        keyState: (UInt16) -> Bool,
+        flags: UInt64
+    ) -> Set<UInt16> {
+        Set(Self.keyCodes.filter { keyState($0) && flags & Self.deviceMask(for: $0)! != 0 })
+    }
+
+    func effectivePhysicalModifierKeyCodes(
+        hidKeyState: Set<UInt16>,
+        hidFlags: UInt64,
+        tapActive: Bool,
+        secureEventInputActive: Bool
+    ) -> Set<UInt16> {
+        let deviceConsistent = Set(hidKeyState.filter { key in
+            guard let deviceMask = Self.deviceMask(for: key),
+                  let familyMask = Self.familyMask(for: key) else { return false }
+            return hidFlags & deviceMask != 0 && hidFlags & familyMask != 0
+        })
+        guard tapActive, !secureEventInputActive else { return deviceConsistent }
+        return deviceConsistent.intersection(trackedModifiers)
+    }
+
+    static let keyCodes: [UInt16] = [55, 54, 59, 62, 58, 61, 56, 60]
+    static func deviceMask(for key: UInt16) -> UInt64? {
+        switch key {
+        case 55: return UInt64(NX_DEVICELCMDKEYMASK)
+        case 54: return UInt64(NX_DEVICERCMDKEYMASK)
+        case 58: return UInt64(NX_DEVICELALTKEYMASK)
+        case 61: return UInt64(NX_DEVICERALTKEYMASK)
+        case 59: return UInt64(NX_DEVICELCTLKEYMASK)
+        case 62: return UInt64(NX_DEVICERCTLKEYMASK)
+        case 56: return UInt64(NX_DEVICELSHIFTKEYMASK)
+        case 60: return UInt64(NX_DEVICERSHIFTKEYMASK)
+        default: return nil
+        }
+    }
+    static func familyMask(for key: UInt16) -> UInt64? {
+        switch key {
+        case 55, 54: return CGEventFlags.maskCommand.rawValue
+        case 58, 61: return CGEventFlags.maskAlternate.rawValue
+        case 59, 62: return CGEventFlags.maskControl.rawValue
+        case 56, 60: return CGEventFlags.maskShift.rawValue
+        default: return nil
+        }
+    }
+    private static func familyKeys(for key: UInt16) -> Set<UInt16> {
+        switch key {
+        case 55, 54: return [55, 54]
+        case 58, 61: return [58, 61]
+        case 59, 62: return [59, 62]
+        case 56, 60: return [56, 60]
+        default: return []
+        }
+    }
+}
+
+func effectivePhysicalModifierKeyCodes(
+    tracker: PhysicalModifierStateTracker = .shared,
+    hidKeyState: Set<UInt16> = VoiceShortcutEmitter.currentPhysicalModifierKeyCodes(),
+    hidFlags: UInt64 = CGEventSource.flagsState(.hidSystemState).rawValue,
+    secureEventInputActive: Bool = SecureEventInputDiagnostics.isSecureEventInputEnabled
+) -> Set<UInt16> {
+    let resolved = tracker.effectivePhysicalModifierKeyCodes(
+        hidKeyState: hidKeyState,
+        hidFlags: hidFlags,
+        tapActive: tracker.isObserving,
+        secureEventInputActive: secureEventInputActive
+    )
+    let ignored = hidKeyState.subtracting(resolved)
+    if !ignored.isEmpty {
+        VoiceDiagnosticLogger.shared.log(
+            category: "voice",
+            event: "SYNTHETIC_PHYSICAL_MODIFIER_IGNORED",
+            fields: ["key_codes": ignored.sorted().map(Int.init)]
+        )
+    }
+    return resolved
+}
 import IOKit.hidsystem
 
 enum VoiceShortcutEventKind: Equatable, Hashable {
@@ -207,7 +324,7 @@ final class VoiceShortcutEmitter {
             self.physicalModifierKeyCodesProvider = physicalModifierKeyCodesProvider
             self.physicalModifierFlagsProvider = physicalModifierFlagsProvider ?? { 0 }
         } else {
-            self.physicalModifierKeyCodesProvider = Self.currentPhysicalModifierKeyCodes
+            self.physicalModifierKeyCodesProvider = { effectivePhysicalModifierKeyCodes() }
             self.physicalModifierFlagsProvider =
                 physicalModifierFlagsProvider ?? Self.currentPhysicalModifierFlags
         }

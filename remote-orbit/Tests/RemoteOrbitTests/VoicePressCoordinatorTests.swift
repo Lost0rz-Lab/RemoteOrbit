@@ -2,6 +2,91 @@ import XCTest
 @testable import RemoteOrbit
 
 final class VoicePressCoordinatorTests: XCTestCase {
+    func testMinimumShortcutHoldDefersQuickOutputDrainUntilFloor() {
+        final class Sink: VoiceShortcutEventSink {
+            var events: [VoiceShortcutSyntheticEvent] = []
+            func post(_ event: VoiceShortcutSyntheticEvent) -> VoiceShortcutEventPostResult {
+                events.append(event)
+                return .posted
+            }
+        }
+        let sink = Sink()
+        let emitter = VoiceShortcutEmitter(
+            sink: sink,
+            physicalModifierKeyCodesProvider: { [] }
+        )
+        var now: TimeInterval = 10
+        var drainCompletion: (() -> Void)?
+        var timerDelay: TimeInterval?
+        var fireHoldTimer: (() -> Void)?
+        let profile = VoiceInputProfile(
+            id: "test-chord",
+            displayName: "test chord",
+            binding: .modifierChord(modifierKeyCodes: [55, 58])
+        )
+        let press = VoicePressCoordinator(
+            voiceShortcutEmitter: emitter,
+            minimumVoiceShortcutHoldDuration: 0.55,
+            uptimeProvider: { now },
+            candidateTimerFactory: { delay, fire in
+                timerDelay = delay
+                fireHoldTimer = fire
+                return VoicePressCandidateTimer(cancelAction: {})
+            }
+        )
+        press.onRemoteOutputDrain = { _, completion in drainCompletion = completion }
+        XCTAssertTrue(press.keyDownForTesting(sessionID: UUID(), profile: profile))
+        let downEventCount = sink.events.count
+        XCTAssertGreaterThan(downEventCount, 0)
+        XCTAssertTrue(press.keyUp())
+        press.stop()
+        now = 10.38
+        drainCompletion?()
+        XCTAssertEqual(timerDelay ?? -1, 0.17, accuracy: 0.002)
+        XCTAssertEqual(sink.events.count, downEventCount, "shortcut UP must wait for the 550 ms floor")
+        fireHoldTimer?()
+        XCTAssertEqual(sink.events.last?.kind, .flagsChanged)
+        XCTAssertFalse(press.hasUnresolvedVoiceShortcutOwnership)
+    }
+
+    func testMinimumShortcutHoldAddsNoDelayAfterNormalUtterance() {
+        final class Sink: VoiceShortcutEventSink {
+            var events: [VoiceShortcutSyntheticEvent] = []
+            func post(_ event: VoiceShortcutSyntheticEvent) -> VoiceShortcutEventPostResult {
+                events.append(event)
+                return .posted
+            }
+        }
+        let sink = Sink()
+        let emitter = VoiceShortcutEmitter(sink: sink, physicalModifierKeyCodesProvider: { [] })
+        var now: TimeInterval = 1
+        var drainCompletion: (() -> Void)?
+        var timerCreated = false
+        let press = VoicePressCoordinator(
+            voiceShortcutEmitter: emitter,
+            minimumVoiceShortcutHoldDuration: 0.55,
+            uptimeProvider: { now },
+            candidateTimerFactory: { _, fire in
+                timerCreated = true
+                return VoicePressCandidateTimer(cancelAction: fire)
+            }
+        )
+        press.onRemoteOutputDrain = { _, completion in drainCompletion = completion }
+        let profile = VoiceInputProfile(
+            id: "test-chord", displayName: "test chord",
+            binding: .modifierChord(modifierKeyCodes: [55, 58])
+        )
+        XCTAssertTrue(press.keyDownForTesting(sessionID: UUID(), profile: profile))
+        let downCount = sink.events.count
+        XCTAssertTrue(press.keyUp())
+        press.stop()
+        now = 2.2
+        drainCompletion?()
+        XCTAssertFalse(timerCreated)
+        XCTAssertGreaterThan(sink.events.count, downCount)
+        XCTAssertFalse(press.hasUnresolvedVoiceShortcutOwnership)
+    }
+
     func testLongOnlyCandidateShortReleaseIsPrivateAndUsesBoundedDiscard() {
         var fireCandidateTimer: (() -> Void)?
         var events: [(VoiceTriggerKey, Bool)] = []
