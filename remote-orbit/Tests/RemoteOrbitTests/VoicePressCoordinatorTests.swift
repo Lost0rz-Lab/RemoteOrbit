@@ -1,6 +1,55 @@
 import XCTest
 @testable import RemoteOrbit
 
+private final class DeferredVoiceShortcutHIDProvider: VoiceShortcutHIDReportProvider {
+    private struct Pending {
+        let request: VoiceShortcutHIDRequest
+        let completion: (VoiceShortcutHIDProviderReply) -> Void
+    }
+    private let lock = NSLock()
+    private var pending: [Pending] = []
+    private var recordedRequests: [VoiceShortcutHIDRequest] = []
+    var onRequest: ((VoiceShortcutHIDRequest) -> Void)?
+
+    var state: VoiceShortcutHIDProviderState {
+        .ready(
+            packageVersion: VoiceShortcutHIDProviderContract.packageVersion,
+            clientProtocolVersion: VoiceShortcutHIDProviderContract.clientProtocolVersion,
+            connectionGeneration: 17,
+            keyboardReady: true
+        )
+    }
+    var requests: [VoiceShortcutHIDRequest] { lock.withLock { recordedRequests } }
+
+    func perform(
+        _ request: VoiceShortcutHIDRequest,
+        completion: @escaping (VoiceShortcutHIDProviderReply) -> Void
+    ) {
+        lock.withLock {
+            recordedRequests.append(request)
+            pending.append(Pending(request: request, completion: completion))
+        }
+        onRequest?(request)
+    }
+
+    func completeNext(_ operation: VoiceShortcutHIDOperation) {
+        let entry: Pending? = lock.withLock {
+            guard let index = pending.firstIndex(where: { $0.request.operation == operation }) else {
+                return nil
+            }
+            return pending.remove(at: index)
+        }
+        guard let entry else { XCTFail("missing pending HID request: \(operation)"); return }
+        entry.completion(
+            VoiceShortcutHIDProviderReply(
+                connectionGeneration: entry.request.connectionGeneration,
+                requestSequence: entry.request.requestSequence,
+                outcome: .queued
+            )
+        )
+    }
+}
+
 final class VoicePressCoordinatorTests: XCTestCase {
     func testMinimumShortcutHoldDefersQuickOutputDrainUntilFloor() {
         final class Sink: VoiceShortcutEventSink {
@@ -19,6 +68,16 @@ final class VoicePressCoordinatorTests: XCTestCase {
         var drainCompletion: (() -> Void)?
         var timerDelay: TimeInterval?
         var fireHoldTimer: (() -> Void)?
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RemoteOrbit-minimum-hold-\(UUID().uuidString).jsonl")
+        DiagnosticsRuntimeGate.shared.configureForTesting(loggingEnabled: true)
+        let logger = VoiceDiagnosticLogger(fileURL: logURL, uptimeProvider: { now })
+        defer {
+            logger.close()
+            DiagnosticsRuntimeGate.shared.configureForTesting(loggingEnabled: false)
+            try? FileManager.default.removeItem(at: logURL)
+        }
+        logger.startRun()
         let profile = VoiceInputProfile(
             id: "test-chord",
             displayName: "test chord",
@@ -26,6 +85,7 @@ final class VoicePressCoordinatorTests: XCTestCase {
         )
         let press = VoicePressCoordinator(
             voiceShortcutEmitter: emitter,
+            diagnosticLogger: logger,
             minimumVoiceShortcutHoldDuration: 0.55,
             uptimeProvider: { now },
             candidateTimerFactory: { delay, fire in
@@ -44,6 +104,9 @@ final class VoicePressCoordinatorTests: XCTestCase {
         drainCompletion?()
         XCTAssertEqual(timerDelay ?? -1, 0.17, accuracy: 0.002)
         XCTAssertEqual(sink.events.count, downEventCount, "shortcut UP must wait for the 550 ms floor")
+        logger.flush()
+        let records = try! String(contentsOf: logURL, encoding: .utf8)
+        XCTAssertTrue(records.contains("VOICE_SHORTCUT_MIN_HOLD_DEFERRED"))
         fireHoldTimer?()
         XCTAssertEqual(sink.events.last?.kind, .flagsChanged)
         XCTAssertFalse(press.hasUnresolvedVoiceShortcutOwnership)
@@ -85,6 +148,180 @@ final class VoicePressCoordinatorTests: XCTestCase {
         XCTAssertFalse(timerCreated)
         XCTAssertGreaterThan(sink.events.count, downCount)
         XCTAssertFalse(press.hasUnresolvedVoiceShortcutOwnership)
+    }
+
+    func testStopCancelsPendingMinimumHoldAndLeavesCoordinatorReusable() {
+        final class Sink: VoiceShortcutEventSink {
+            var events: [VoiceShortcutSyntheticEvent] = []
+            func post(_ event: VoiceShortcutSyntheticEvent) -> VoiceShortcutEventPostResult {
+                events.append(event)
+                return .posted
+            }
+        }
+        let sink = Sink()
+        let emitter = VoiceShortcutEmitter(sink: sink, physicalModifierKeyCodesProvider: { [] })
+        var now: TimeInterval = 10
+        var drainCompletion: (() -> Void)?
+        var fireHoldTimer: (() -> Void)?
+        var holdTimerCancelled = false
+        let profile = VoiceInputProfile(
+            id: "test-chord", displayName: "test chord",
+            binding: .modifierChord(modifierKeyCodes: [55, 58])
+        )
+        let press = VoicePressCoordinator(
+            voiceShortcutEmitter: emitter,
+            minimumVoiceShortcutHoldDuration: 0.55,
+            uptimeProvider: { now },
+            candidateTimerFactory: { _, fire in
+                fireHoldTimer = fire
+                return VoicePressCandidateTimer(cancelAction: { holdTimerCancelled = true })
+            }
+        )
+        press.onRemoteOutputDrain = { _, completion in drainCompletion = completion }
+        XCTAssertTrue(press.keyDownForTesting(sessionID: UUID(), profile: profile))
+        XCTAssertTrue(press.keyUp())
+        press.stop()
+        now = 10.38
+        drainCompletion?()
+        XCTAssertNotNil(fireHoldTimer)
+        XCTAssertTrue(press.hasUnresolvedVoiceShortcutOwnership)
+
+        press.stop()
+        XCTAssertTrue(holdTimerCancelled)
+        XCTAssertGreaterThan(sink.events.count, 2, "stop releases shortcut UP immediately")
+        XCTAssertFalse(press.hasUnresolvedVoiceShortcutOwnership)
+        XCTAssertEqual(press.diagnosticStateFields["transport_stop_observed"] as? Bool, false)
+        XCTAssertEqual(press.currentStateForTesting, .idle)
+
+        XCTAssertTrue(press.keyDownForTesting(sessionID: UUID(), profile: profile))
+        XCTAssertTrue(press.hasUnresolvedVoiceShortcutOwnership)
+        _ = press.keyUp()
+        press.stop()
+    }
+
+    func testEarlyVirtualHIDReleaseWaitsForFloorAndUpdatesQuietGate() {
+        let provider = DeferredVoiceShortcutHIDProvider()
+        let owner = VoiceShortcutHIDSessionOwner(
+            provider: provider,
+            physicalModifierKeyCodesProvider: { [] }
+        )
+        let start = ProcessInfo.processInfo.systemUptime
+        var now = start
+        var candidateTimer: (() -> Void)?
+        var earlyTimerDelay: TimeInterval?
+        var earlyTimer: (() -> Void)?
+        let earlyTimerScheduled = expectation(description: "early release timer scheduled")
+        let beginQueued = expectation(description: "virtual HID begin queued")
+        let releaseQueued = expectation(description: "virtual HID neutral release queued")
+        provider.onRequest = { request in
+            if request.operation == .begin { beginQueued.fulfill() }
+            if request.operation == .release { releaseQueued.fulfill() }
+        }
+        let press = VoicePressCoordinator(
+            virtualHIDSessionOwner: owner,
+            postShortcutReleaseQuietInterval: 0.55,
+            minimumVoiceShortcutHoldDuration: 0.55,
+            uptimeProvider: { now },
+            candidateTimerFactory: { delay, fire in
+                if delay < 0.5 {
+                    candidateTimer = fire
+                } else {
+                    earlyTimerDelay = delay
+                    earlyTimer = fire
+                    earlyTimerScheduled.fulfill()
+                }
+                return VoicePressCandidateTimer(cancelAction: {})
+            }
+        )
+        let sessionID = UUID()
+        let profile = VoiceInputProfile(
+            id: "early-virtual", displayName: "early virtual",
+            binding: .modifierChord(modifierKeyCodes: [55, 58])
+        )
+        XCTAssertTrue(press.keyDown(sessionID: sessionID, profile: profile))
+        candidateTimer?()
+        wait(for: [beginQueued], timeout: 2)
+        XCTAssertTrue(press.keyUp(), "release while async begin is pending")
+        now = start + 0.01
+        provider.completeNext(.begin)
+        wait(for: [earlyTimerScheduled], timeout: 2)
+        XCTAssertEqual(earlyTimerDelay ?? -1, 0.54, accuracy: 0.02)
+        XCTAssertFalse(provider.requests.contains { $0.operation == .release })
+
+        now = start + 0.55
+        earlyTimer?()
+        wait(for: [releaseQueued], timeout: 2)
+        provider.completeNext(.release)
+        let released = expectation(description: "virtual HID ownership retired")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline {
+                if !owner.hasUnresolvedOwnership { released.fulfill(); return }
+                usleep(5_000)
+            }
+        }
+        wait(for: [released], timeout: 2)
+        XCTAssertEqual(press.remainingPostShortcutReleaseQuietDelayForTesting ?? -1, 0.55, accuracy: 0.02)
+    }
+
+    func testStopCancelsEarlyVirtualHIDReleaseTimerAndAbortsOwnership() {
+        let provider = DeferredVoiceShortcutHIDProvider()
+        let owner = VoiceShortcutHIDSessionOwner(
+            provider: provider,
+            physicalModifierKeyCodesProvider: { [] }
+        )
+        let start = ProcessInfo.processInfo.systemUptime
+        var now = start
+        var candidateTimer: (() -> Void)?
+        var earlyTimerCancelled = false
+        let beginQueued = expectation(description: "virtual HID begin queued")
+        let releaseQueued = expectation(description: "stop queues virtual HID neutral")
+        let earlyTimerScheduled = expectation(description: "early release timer scheduled")
+        provider.onRequest = { request in
+            if request.operation == .begin { beginQueued.fulfill() }
+            if request.operation == .release { releaseQueued.fulfill() }
+        }
+        let press = VoicePressCoordinator(
+            virtualHIDSessionOwner: owner,
+            minimumVoiceShortcutHoldDuration: 0.55,
+            uptimeProvider: { now },
+            candidateTimerFactory: { delay, fire in
+                if delay < 0.5 {
+                    candidateTimer = fire
+                    return VoicePressCandidateTimer(cancelAction: {})
+                }
+                earlyTimerScheduled.fulfill()
+                return VoicePressCandidateTimer(cancelAction: { earlyTimerCancelled = true })
+            }
+        )
+        let sessionID = UUID()
+        let profile = VoiceInputProfile(
+            id: "early-virtual", displayName: "early virtual",
+            binding: .modifierChord(modifierKeyCodes: [55, 58])
+        )
+        XCTAssertTrue(press.keyDown(sessionID: sessionID, profile: profile))
+        candidateTimer?()
+        wait(for: [beginQueued], timeout: 2)
+        XCTAssertTrue(press.keyUp())
+        now = start + 0.01
+        provider.completeNext(.begin)
+        wait(for: [earlyTimerScheduled], timeout: 2)
+        XCTAssertTrue(press.hasEarlyVirtualHIDReleaseTimerForTesting)
+
+        press.stop()
+        XCTAssertTrue(earlyTimerCancelled)
+        XCTAssertFalse(press.hasEarlyVirtualHIDReleaseTimerForTesting)
+        wait(for: [releaseQueued], timeout: 2)
+        provider.completeNext(.release)
+        let released = expectation(description: "abort retires virtual HID ownership")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline {
+                if !owner.hasUnresolvedOwnership { released.fulfill(); return }
+                usleep(5_000)
+            }
+        }
+        wait(for: [released], timeout: 2)
     }
 
     func testLongOnlyCandidateShortReleaseIsPrivateAndUsesBoundedDiscard() {

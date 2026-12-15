@@ -737,6 +737,14 @@ final class VoicePressCoordinator {
         longOnlyCandidate?.sessionID
     }
 
+    var hasEarlyVirtualHIDReleaseTimerForTesting: Bool {
+        earlyVirtualHIDReleaseTimer != nil
+    }
+
+    var remainingPostShortcutReleaseQuietDelayForTesting: TimeInterval? {
+        remainingPostShortcutReleaseQuietDelay()
+    }
+
     /// Test seam for exercising the real promotion path without waiting on a
     /// wall-clock timer. Production input reaches the same method from the
     /// one-shot 300 ms candidate timer.
@@ -901,7 +909,7 @@ final class VoicePressCoordinator {
 
         if directSession,
            directPhysicalUp,
-           !directOutputDrained,
+           (!directOutputDrained || minimumVoiceShortcutHoldTimer != nil),
            livePhysicalCandidateForAdmission {
             guard pendingRepress == nil,
                   !deferredRepressAwaitingActivation,
@@ -1296,8 +1304,25 @@ final class VoicePressCoordinator {
                 ?? uptimeProvider()
             let remaining = minimumVoiceShortcutHoldDuration - max(0, uptimeProvider() - downUptime)
             if remaining > 0.001 {
+                if let previousSessionID = earlyVirtualHIDReleaseSessionID {
+                    earlyVirtualHIDReleaseTimer?.cancel()
+                    earlyVirtualHIDReleaseTimer = nil
+                    earlyVirtualHIDReleaseSessionID = nil
+                    virtualHIDSessionOwner.abort(sessionID: previousSessionID) { _ in }
+                }
                 earlyVirtualHIDReleaseSessionID = sessionID
                 earlyVirtualHIDReleaseTimer?.cancel()
+                diagnosticLogger?.log(
+                    category: "voice",
+                    event: "VOICE_SHORTCUT_MIN_HOLD_DEFERRED",
+                    gestureID: sessionID,
+                    fields: [
+                        "elapsed_ms": Int((max(0, uptimeProvider() - downUptime) * 1_000).rounded()),
+                        "target_ms": Int((minimumVoiceShortcutHoldDuration * 1_000).rounded()),
+                        "delay_ms": Int((remaining * 1_000).rounded()),
+                        "path": "early_virtual_hid_release",
+                    ]
+                )
                 earlyVirtualHIDReleaseTimer = candidateTimerFactory(
                     remaining
                 ) { [weak self] in
@@ -1308,6 +1333,7 @@ final class VoicePressCoordinator {
                     if !neutralQueued {
                         virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in }
                     }
+                    self.lastShortcutReleaseCompletedUptime = self.uptimeProvider()
                 }
             }
             finishFailedLongOnlyCandidate(candidate, abortVirtualHID: false)
@@ -1360,8 +1386,9 @@ final class VoicePressCoordinator {
               let virtualHIDSessionOwner else { return }
         earlyVirtualHIDReleaseTimer = nil
         earlyVirtualHIDReleaseSessionID = nil
-        virtualHIDSessionOwner.end(sessionID: sessionID) { [weak virtualHIDSessionOwner] neutralQueued in
+        virtualHIDSessionOwner.end(sessionID: sessionID) { [weak self, weak virtualHIDSessionOwner] neutralQueued in
             if !neutralQueued { virtualHIDSessionOwner?.abort(sessionID: sessionID) { _ in } }
+            self?.lastShortcutReleaseCompletedUptime = self?.uptimeProvider()
         }
     }
 
@@ -1418,6 +1445,7 @@ final class VoicePressCoordinator {
         receiverQuietGateTimer?.cancel()
         receiverQuietGateTimer = nil
         longOnlyCandidate = nil
+        virtualHIDShortcutDownUptimes.removeValue(forKey: candidate.sessionID)
         if pendingRepress?.sessionID == candidate.sessionID {
             pendingRepress?.isStillHeld = false
             pendingRepress = nil
@@ -2243,6 +2271,7 @@ final class VoicePressCoordinator {
         _ = cancelLongOnlyCandidate(reason: "stop")
         receiverQuietGateTimer?.cancel()
         receiverQuietGateTimer = nil
+        let earlyHIDSessionBeingAborted = earlyVirtualHIDReleaseSessionID
         if let sessionID = earlyVirtualHIDReleaseSessionID {
             earlyVirtualHIDReleaseTimer?.cancel()
             earlyVirtualHIDReleaseTimer = nil
@@ -2253,7 +2282,10 @@ final class VoicePressCoordinator {
             if minimumVoiceShortcutHoldTimer != nil {
                 minimumVoiceShortcutHoldTimer?.cancel()
                 minimumVoiceShortcutHoldTimer = nil
-                if directOutputDrained { releaseDrainedDirectShortcut(sessionID: sessionID) }
+                if directOutputDrained {
+                    releaseDrainedDirectShortcut(sessionID: sessionID)
+                    return
+                }
             }
             if !directPhysicalUp {
                 _ = finishDirectVoicePressRelease()
@@ -2284,7 +2316,8 @@ final class VoicePressCoordinator {
         clearPendingDirectHardwareRepressState()
         _ = syntheticOptionTrigger.reset()
         voiceShortcutEmitter.abortAll()
-        if let activeHIDSessionID = virtualHIDSessionOwner?.activeSessionID {
+        if let activeHIDSessionID = virtualHIDSessionOwner?.activeSessionID,
+           activeHIDSessionID != earlyHIDSessionBeingAborted {
             virtualHIDSessionOwner?.abort(sessionID: activeHIDSessionID) { _ in }
         }
         AudioPipe.shared.releaseReceiverReadinessHold()
@@ -4092,6 +4125,12 @@ final class VoiceKeyFilter {
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 if let tap = filter.tapPort {
                     CGEvent.tapEnable(tap: tap, enable: true)
+                    let hidFlags = CGEventSource.flagsState(.hidSystemState).rawValue
+                    let seed = PhysicalModifierStateTracker.shared.seedFromHIDState(
+                        keyState: { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) },
+                        flags: hidFlags
+                    )
+                    PhysicalModifierStateTracker.shared.beginObservation(seed: seed)
                     print("[FILTER] event tap was disabled; re-enabled")
                 }
                 return Unmanaged.passUnretained(event)

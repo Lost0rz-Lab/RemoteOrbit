@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import IOKit.hidsystem
 
 /// Separates genuine hardware modifier edges from synthetic CGEvent state
 /// left behind by apps that post device-less modifier flags.
@@ -117,8 +118,6 @@ func effectivePhysicalModifierKeyCodes(
     }
     return resolved
 }
-import IOKit.hidsystem
-
 enum VoiceShortcutEventKind: Equatable, Hashable {
     case flagsChanged
     case keyDown
